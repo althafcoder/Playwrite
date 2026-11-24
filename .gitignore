@@ -1,0 +1,43 @@
+# Local secrets (never commit)
+.env
+.env.*
+!.env.example
+code/.env
+code/.env.*
+!code/.env.example
+profiles/profiles.local.json
+
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+code/.venv/
+
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Runtime checkpoints, SQLite databases, and run logs
+runtime/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Downloaded / generated documents (if ever placed here accidentally)
+*.pdf
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.csv
+*.zip
