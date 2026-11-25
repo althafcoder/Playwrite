@@ -1,0 +1,24 @@
+{
+  "bot_id": "iq_acord",
+  "name": "IQ Portal Loss Runs Downloader",
+  "description": "Read-only navigation and multi-file Loss Runs document download from the IQ portal with manual Outlook OTP verification.",
+  "website": "https://iq.wcinsnow.com/",
+  "allowed_domains": [
+    "iq.wcinsnow.com"
+  ],
+  "workflow_file": "workflow.v1.json",
+  "account_profile": "iq_default",
+  "default_inputs": {
+    "prospect_search": "Surgical Solutions, LLC",
+    "expected_prospect_name": "Surgical Solutions, LLC",
+    "document_keyword": "Loss Runs",
+    "download_root": "C:\\Users\\c1755\\Documents\\automation folder"
+  },
+  "timeouts": {
+    "element_timeout_ms": 60000,
+    "navigation_timeout_ms": 120000,
+    "otp_timeout_ms": 300000
+  },
+  "headless": false,
+  "is_demo": false
+}

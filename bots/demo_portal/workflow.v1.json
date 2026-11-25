@@ -1,0 +1,149 @@
+{
+  "schema_version": "1.0",
+  "bot_id": "demo_portal",
+  "version": "1.0.0",
+  "status": "ready",
+  "description": "DEMO ONLY: Local fixture workflow using generic shared actions (navigate, fill, click, wait_for_manual_otp, download, verify) with zero site-specific adapters.",
+  "required_inputs": [
+    "portal_base_url",
+    "record_name",
+    "document_keyword",
+    "download_root"
+  ],
+  "steps": [
+    {
+      "id": "open_demo_login",
+      "name": "Open Local Demo Login",
+      "action": "navigate",
+      "params": {
+        "url": "{input.portal_base_url}/login"
+      },
+      "expected_result": {
+        "description": "Demo login form is visible.",
+        "target": {
+          "description": "demo username input",
+          "selectors": ["#demo-username"]
+        },
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "fill_demo_user",
+      "name": "Fill Demo Username",
+      "action": "fill",
+      "params": {
+        "value": "{profile.username}"
+      },
+      "target": {
+        "description": "demo username input",
+        "selectors": ["#demo-username"]
+      },
+      "expected_result": {
+        "description": "Username field populated.",
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "fill_demo_pass",
+      "name": "Fill Demo Password",
+      "action": "fill",
+      "params": {
+        "value": "{profile.password}"
+      },
+      "target": {
+        "description": "demo password input",
+        "selectors": ["#demo-password"]
+      },
+      "expected_result": {
+        "description": "Password field populated.",
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "submit_demo_login",
+      "name": "Submit Demo Login",
+      "action": "click",
+      "params": {},
+      "target": {
+        "description": "demo login button",
+        "selectors": ["#demo-login-btn"]
+      },
+      "expected_result": {
+        "description": "Demo OTP screen or dashboard loaded.",
+        "target": {
+          "description": "OTP banner or Documents table",
+          "selectors": ["#otp-panel", "#documents-heading"]
+        },
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "wait_demo_otp",
+      "name": "Wait for Demo Manual OTP",
+      "action": "wait_for_manual_otp",
+      "params": {
+        "prompt_message": "Demo portal waiting for manual OTP verification in the browser."
+      },
+      "target": {
+        "description": "Demo documents heading",
+        "selectors": ["#documents-heading"]
+      },
+      "expected_result": {
+        "description": "Authenticated Demo Documents page is visible.",
+        "target": {
+          "description": "Demo documents heading",
+          "selectors": ["#documents-heading"]
+        },
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 15000
+    },
+    {
+      "id": "verify_record_heading",
+      "name": "Verify Demo Record Context",
+      "action": "verify",
+      "params": {},
+      "target": {
+        "description": "Record name text in table",
+        "text": "{input.record_name}"
+      },
+      "expected_result": {
+        "description": "Target record name is visible on the page.",
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "download_demo_document",
+      "name": "Download Matched Demo Document",
+      "action": "download",
+      "params": {
+        "download_root": "{input.download_root}"
+      },
+      "target": {
+        "description": "Row-scoped demo download link",
+        "selectors": ["a.download-link"],
+        "row_scope": {
+          "table_selector": "#documents-table",
+          "table_headers_any": ["account", "document"],
+          "match_column_headers": ["account"],
+          "match_value": "{input.record_name}",
+          "match_mode": "exact",
+          "exclude_column_headers": ["doc type"],
+          "exclude_values": ["internal"],
+          "action_column_headers": ["action"]
+        }
+      },
+      "expected_result": {
+        "description": "Demo document saved and validated under download_root.",
+        "file_saved": true,
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 15000
+    }
+  ]
+}

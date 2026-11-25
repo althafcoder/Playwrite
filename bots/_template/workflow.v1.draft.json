@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0",
+  "bot_id": "my_new_bot",
+  "version": "1.0.0-draft",
+  "status": "draft",
+  "description": "Starter draft workflow. Replace unresolved targets with verified locators, validate, test, and mark status='ready'.",
+  "required_inputs": [
+    "target_record",
+    "document_keyword",
+    "download_root"
+  ],
+  "steps": [
+    {
+      "id": "open_portal",
+      "name": "Open Portal",
+      "action": "navigate",
+      "params": {
+        "url": "{profile.portal_url}"
+      },
+      "expected_result": {
+        "description": "Login form is visible.",
+        "target": {
+          "description": "Login username input (inspect live DOM and replace)",
+          "selectors": [],
+          "unresolved": true,
+          "resolution_note": "Inspect the portal login page HTML and provide verified username input selectors."
+        },
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 60000
+    }
+  ]
+}

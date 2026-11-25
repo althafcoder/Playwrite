@@ -1,0 +1,25 @@
+{
+  "bot_id": "demo_portal",
+  "name": "Local Demo Portal Bot (Test Fixture Only)",
+  "description": "DEMO ONLY: Demonstrates a second portal workflow running on the shared engine with purely generic actions and row scoping against a local test fixture server. Not a real external portal.",
+  "website": "http://127.0.0.1/",
+  "allowed_domains": [
+    "127.0.0.1",
+    "localhost"
+  ],
+  "workflow_file": "workflow.v1.json",
+  "account_profile": "demo_default",
+  "default_inputs": {
+    "portal_base_url": "http://127.0.0.1:8765",
+    "record_name": "ACME LOGISTICS LLC",
+    "document_keyword": "POLICY",
+    "download_root": "C:\\Users\\c1755\\Documents\\automation folder"
+  },
+  "timeouts": {
+    "element_timeout_ms": 10000,
+    "navigation_timeout_ms": 15000,
+    "otp_timeout_ms": 15000
+  },
+  "headless": true,
+  "is_demo": true
+}

@@ -1,0 +1,31 @@
+{
+  "profiles": {
+    "iq_default": {
+      "profile_id": "iq_default",
+      "description": "Default IQ portal account (Phase 1 compatible .env variables).",
+      "portal_url_env": "PORTAL_URL",
+      "default_portal_url": "https://iq.wcinsnow.com/",
+      "username_env": "PORTAL_USERNAME",
+      "password_env": "PORTAL_PASSWORD",
+      "allowed_bots": ["iq_acord"]
+    },
+    "iq_alt": {
+      "profile_id": "iq_alt",
+      "description": "Example secondary IQ portal account using separate local .env variables.",
+      "portal_url_env": "PORTAL_URL",
+      "default_portal_url": "https://iq.wcinsnow.com/",
+      "username_env": "IQ_ALT_USERNAME",
+      "password_env": "IQ_ALT_PASSWORD",
+      "allowed_bots": ["iq_acord"]
+    },
+    "demo_default": {
+      "profile_id": "demo_default",
+      "description": "Local demo fixture account (non-secret test credentials).",
+      "portal_url_env": null,
+      "default_portal_url": "http://127.0.0.1/",
+      "username_env": "DEMO_USERNAME",
+      "password_env": "DEMO_PASSWORD",
+      "allowed_bots": ["demo_portal"]
+    }
+  }
+}

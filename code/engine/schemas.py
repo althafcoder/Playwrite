@@ -1,0 +1,273 @@
+"""Pydantic schemas for bots, workflows, actions, profiles, runs, and AI drafts."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class ActionType(str, Enum):
+    NAVIGATE = "navigate"
+    FILL = "fill"
+    CLICK = "click"
+    WAIT_FOR = "wait_for"
+    WAIT_FOR_MANUAL_OTP = "wait_for_manual_otp"
+    DOWNLOAD = "download"
+    VERIFY = "verify"
+
+
+class WorkflowStatus(str, Enum):
+    DRAFT = "draft"
+    READY = "ready"
+
+
+class RunStatus(str, Enum):
+    RUNNING = "running"
+    WAITING_FOR_OTP = "waiting_for_otp"
+    NEEDS_INPUT = "needs_input"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class StepOutcomeStatus(str, Enum):
+    SUCCEEDED = "succeeded"
+    SKIPPED = "skipped"
+    WAITING_FOR_OTP = "waiting_for_otp"
+    NEEDS_INPUT = "needs_input"
+    FAILED = "failed"
+
+
+class RowScopeSpec(BaseModel):
+    """Verified row/container scoping rule for table-based portals."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    table_selector: str = "table"
+    table_headers_any: list[str] = Field(default_factory=list)
+    match_column_headers: list[str] = Field(default_factory=list)
+    match_value: str
+    match_mode: Literal["exact", "contains"] = "exact"
+    exclude_column_headers: list[str] = Field(default_factory=list)
+    exclude_values: list[str] = Field(default_factory=list)
+    action_column_headers: list[str] = Field(default_factory=list)
+    fallback_any_cell: bool = False
+
+
+class TargetSpec(BaseModel):
+    """Locator binding for an element, optionally scoped to a container or verified row."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str
+    selectors: list[str] = Field(default_factory=list)
+    role: str | None = None
+    name: str | None = None
+    name_regex: str | None = None
+    text: str | None = None
+    text_regex: str | None = None
+    placeholder: str | None = None
+    label: str | None = None
+    container_selector: str | None = None
+    row_scope: RowScopeSpec | None = None
+    unresolved: bool = False
+    resolution_note: str | None = None
+
+    def has_locator(self) -> bool:
+        return bool(
+            self.selectors
+            or self.role
+            or self.text
+            or self.text_regex
+            or self.placeholder
+            or self.label
+        )
+
+
+class ExpectedResult(BaseModel):
+    """Post-action readiness/verification check required before advancing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str
+    target: TargetSpec | None = None
+    url_contains: str | None = None
+    wait_for_loaders: bool = True
+    file_saved: bool = False
+
+
+class WorkflowStep(BaseModel):
+    """Single validated workflow step."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
+    name: str = Field(..., min_length=1)
+    action: ActionType
+    params: dict[str, Any] = Field(default_factory=dict)
+    target: TargetSpec | None = None
+    expected_result: ExpectedResult
+    timeout_ms: int = Field(default=60_000, gt=0)
+    max_retries: int = Field(default=0, ge=0, le=3)
+    adapter: str | None = None
+    description: str = ""
+
+
+class WorkflowDefinition(BaseModel):
+    """Versioned workflow definition for a bot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: str = "1.0"
+    bot_id: str = Field(..., min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
+    version: str = Field(..., min_length=1)
+    status: WorkflowStatus = WorkflowStatus.DRAFT
+    description: str = ""
+    required_inputs: list[str] = Field(default_factory=list)
+    steps: list[WorkflowStep] = Field(..., min_length=1)
+
+
+class TimeoutSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    element_timeout_ms: int = Field(default=60_000, gt=0)
+    navigation_timeout_ms: int = Field(default=120_000, gt=0)
+    otp_timeout_ms: int = Field(default=300_000, gt=0)
+
+
+class BotDefinition(BaseModel):
+    """Declarative bot configuration (no secrets)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(..., min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
+    name: str = Field(..., min_length=1)
+    description: str = ""
+    website: str = Field(..., min_length=1)
+    allowed_domains: list[str] = Field(..., min_length=1)
+    workflow_file: str = Field(..., min_length=1)
+    account_profile: str = Field(..., min_length=1)
+    default_inputs: dict[str, str] = Field(default_factory=dict)
+    timeouts: TimeoutSettings = Field(default_factory=TimeoutSettings)
+    headless: bool = False
+    is_demo: bool = False
+
+    @field_validator("allowed_domains")
+    @classmethod
+    def normalize_domains(cls, values: list[str]) -> list[str]:
+        cleaned = [v.strip().lower() for v in values if v and v.strip()]
+        if not cleaned:
+            raise ValueError("allowed_domains must contain at least one domain.")
+        return cleaned
+
+
+class AccountProfileSpec(BaseModel):
+    """Non-secret connection profile mapping to local environment variable names."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: str = Field(..., min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
+    description: str = ""
+    portal_url_env: str | None = None
+    default_portal_url: str | None = None
+    username_env: str = Field(..., min_length=1)
+    password_env: str = Field(..., min_length=1)
+    allowed_bots: list[str] = Field(default_factory=list)
+
+
+class ProfilesFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profiles: dict[str, AccountProfileSpec] = Field(default_factory=dict)
+
+
+class StepRecord(BaseModel):
+    """Serializable audit entry for one step execution."""
+
+    step_id: str
+    step_name: str
+    action: str
+    status: StepOutcomeStatus
+    started_at: str
+    finished_at: str
+    message: str = ""
+    output_paths: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+class RunRecord(BaseModel):
+    """Serializable run record persisted under runtime/runs/<bot_id>/<run_id>/run.json."""
+
+    run_id: str
+    bot_id: str
+    workflow_version: str
+    workflow_file: str
+    account_profile: str
+    inputs: dict[str, str] = Field(default_factory=dict)
+    status: RunStatus = RunStatus.RUNNING
+    current_step_index: int = 0
+    current_step_id: str | None = None
+    completed_step_ids: list[str] = Field(default_factory=list)
+    output_paths: list[str] = Field(default_factory=list)
+    artifacts: dict[str, str] = Field(default_factory=dict)
+    step_history: list[StepRecord] = Field(default_factory=list)
+    error: str | None = None
+    needs_input_message: str | None = None
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+# ---------------------------------------------------------------------------
+# OpenAI Responses API Structured Output Schema
+# ---------------------------------------------------------------------------
+
+
+class BuilderStepDraft(BaseModel):
+    """Structured step model compatible with OpenAI strict JSON schema."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    name: str
+    action: Literal[
+        "navigate",
+        "fill",
+        "click",
+        "wait_for",
+        "wait_for_manual_otp",
+        "download",
+        "verify",
+    ]
+    description: str
+    url: str | None = None
+    value: str | None = None
+    output_root_input: str | None = None
+    target_description: str | None = None
+    target_selectors: list[str] = Field(default_factory=list)
+    target_role: str | None = None
+    target_name: str | None = None
+    target_text: str | None = None
+    target_unresolved: bool = False
+    target_resolution_note: str | None = None
+    expected_description: str
+    expected_text: str | None = None
+    expected_selectors: list[str] = Field(default_factory=list)
+    expected_url_contains: str | None = None
+    expected_file_saved: bool = False
+    timeout_ms: int = 60_000
+    adapter: str | None = None
+
+
+class WorkflowBuilderOutput(BaseModel):
+    """Structured output returned by the OpenAI workflow builder."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Literal["draft_workflow", "needs_clarification"]
+    summary: str
+    required_inputs: list[str] = Field(default_factory=list)
+    steps: list[BuilderStepDraft] = Field(default_factory=list)
+    unresolved_items: list[str] = Field(default_factory=list)
+    questions: list[str] = Field(default_factory=list)

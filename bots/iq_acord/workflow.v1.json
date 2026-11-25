@@ -1,0 +1,251 @@
+{
+  "schema_version": "1.0",
+  "bot_id": "iq_acord",
+  "version": "1.0.0",
+  "status": "ready",
+  "description": "Migrated Phase 1 IQ Portal ACORD download workflow preserving proven selectors, waits, manual OTP, and filename-based folder layout.",
+  "required_inputs": [
+    "prospect_search",
+    "expected_prospect_name",
+    "document_keyword",
+    "download_root"
+  ],
+  "steps": [
+    {
+      "id": "open_portal",
+      "name": "Open IQ Portal",
+      "action": "navigate",
+      "description": "Navigate to the IQ portal URL and wait for the login form or authenticated dashboard.",
+      "params": {
+        "url": "{profile.portal_url}"
+      },
+      "target": null,
+      "expected_result": {
+        "description": "IQ portal login form or authenticated dashboard is visible.",
+        "target": {
+          "description": "login username/email input or Quote Management sidebar",
+          "selectors": [
+            "input[type='email']",
+            "input[name*='email' i]",
+            "input[id*='email' i]",
+            "input[name*='user' i]",
+            "input[id*='user' i]",
+            "input[placeholder*='email' i]",
+            "input[placeholder*='user' i]"
+          ]
+        },
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 120000,
+      "max_retries": 1
+    },
+    {
+      "id": "submit_credentials",
+      "name": "Submit IQ Credentials",
+      "action": "click",
+      "adapter": "iq_submit_credentials",
+      "description": "Enter account profile username and password and click the login button (skipped if already authenticated).",
+      "params": {},
+      "target": {
+        "description": "IQ login submit button",
+        "role": "button",
+        "name_regex": "^\\s*(log\\s*in|sign\\s*in|submit)\\s*$"
+      },
+      "expected_result": {
+        "description": "Credentials submitted; portal advances to OTP verification or authenticated dashboard.",
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 60000,
+      "max_retries": 0
+    },
+    {
+      "id": "wait_manual_otp",
+      "name": "Wait for Manual Outlook OTP Verification",
+      "action": "wait_for_manual_otp",
+      "description": "Keep the visible browser open while the user completes Outlook OTP verification manually; continue automatically once Quote Management appears.",
+      "params": {
+        "prompt_message": "Credentials submitted. Please check Outlook for your OTP and complete verification manually in the open browser window."
+      },
+      "target": {
+        "description": "Authenticated Quote Management sidebar item",
+        "text_regex": "^\\s*Quote\\s+Management\\s*$"
+      },
+      "expected_result": {
+        "description": "Authenticated dashboard with Quote Management sidebar item is visible.",
+        "target": {
+          "description": "Authenticated Quote Management sidebar item",
+          "text_regex": "^\\s*Quote\\s+Management\\s*$"
+        },
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 300000,
+      "max_retries": 0
+    },
+    {
+      "id": "open_quote_management",
+      "name": "Open Quote Management (Prospects Tab)",
+      "action": "click",
+      "adapter": "iq_open_quote_management",
+      "description": "Click Quote Management in the left sidebar, ensure Prospects tab is active, and wait for Global Search.",
+      "params": {},
+      "target": {
+        "description": "Quote Management sidebar item",
+        "text_regex": "^\\s*Quote\\s+Management\\s*$",
+        "container_selector": "nav, aside, [class*='sidebar' i], [class*='sidenav' i], [class*='menu' i]"
+      },
+      "expected_result": {
+        "description": "Submission Lists, Prospects tab, and Global Search input are ready.",
+        "target": {
+          "description": "table Global Search input",
+          "selectors": [
+            "input[placeholder*='Global Search' i]",
+            "input[aria-label*='Global Search' i]",
+            "input[name*='globalSearch' i]",
+            "input[id*='globalSearch' i]",
+            "input[placeholder*='Search' i]:not(header input)"
+          ]
+        },
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 120000,
+      "max_retries": 1
+    },
+    {
+      "id": "search_prospect",
+      "name": "Search and Verify Unique Prospect Row",
+      "action": "fill",
+      "adapter": "iq_search_prospect",
+      "description": "Enter prospect_search in the table Global Search input and confirm a unique row matches expected_prospect_name.",
+      "params": {
+        "value": "{input.prospect_search}",
+        "expected_prospect_name": "{input.expected_prospect_name}"
+      },
+      "target": {
+        "description": "table Global Search input",
+        "selectors": [
+          "input[placeholder*='Global Search' i]",
+          "input[aria-label*='Global Search' i]",
+          "input[name*='globalSearch' i]",
+          "input[id*='globalSearch' i]",
+          "input[placeholder*='Search' i]:not(header input)"
+        ]
+      },
+      "expected_result": {
+        "description": "Unique prospect row matching expected_prospect_name is visible.",
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 120000,
+      "max_retries": 0
+    },
+    {
+      "id": "open_prospect_record",
+      "name": "Open Matched Prospect Record",
+      "action": "click",
+      "adapter": "iq_open_prospect_record",
+      "description": "Click the row-scoped Edit (pencil) icon for expected_prospect_name and confirm the Prospect Name heading.",
+      "params": {
+        "expected_prospect_name": "{input.expected_prospect_name}"
+      },
+      "target": {
+        "description": "row-scoped Edit (pencil) icon",
+        "selectors": [
+          "button[title*='Edit' i]",
+          "a[title*='Edit' i]",
+          "[aria-label*='Edit' i]",
+          "button:has(.fa-pencil)",
+          "button:has(.fa-edit)",
+          "button:has(.pi-pencil)",
+          "button:has(.bi-pencil)",
+          "a:has(.fa-pencil)",
+          "a:has(.fa-edit)",
+          "a:has(.pi-pencil)",
+          "a:has(.bi-pencil)",
+          ".fa-pencil",
+          ".fa-edit",
+          ".pi-pencil",
+          ".bi-pencil",
+          "i[title*='Edit' i]",
+          "span[title*='Edit' i]"
+        ]
+      },
+      "expected_result": {
+        "description": "Prospect record page confirms Prospect Name heading.",
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 120000,
+      "max_retries": 0
+    },
+    {
+      "id": "open_upload_files",
+      "name": "Open Step 3 Upload Files",
+      "action": "click",
+      "adapter": "iq_open_upload_files",
+      "description": "Click step 3 (Upload Files) in the prospect workflow bar and scroll to File Attachments.",
+      "params": {},
+      "target": {
+        "description": "Upload Files workflow step",
+        "text_regex": "Upload\\s+Files"
+      },
+      "expected_result": {
+        "description": "File Attachments section is visible.",
+        "target": {
+          "description": "File Attachments heading",
+          "text_regex": "File\\s+Attachments"
+        },
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 120000,
+      "max_retries": 1
+    },
+    {
+      "id": "download_acord",
+      "name": "Locate and Download All Matching Loss Runs Documents",
+      "action": "download",
+      "adapter": "iq_download_acord",
+      "description": "Locate all attachment rows whose File Type matches document_keyword (e.g. Loss Runs), download each file via its row-scoped Download icon, and validate every saved file.",
+      "params": {
+        "document_keyword": "{input.document_keyword}",
+        "download_root": "{input.download_root}",
+        "download_all_matches": true,
+        "match_file_type_only": true
+      },
+      "target": {
+        "description": "row-scoped Download (cloud) icon",
+        "selectors": [
+          "button[title*='Download' i]",
+          "a[title*='Download' i]",
+          "[aria-label*='Download' i]",
+          "a[download]",
+          "button:has(.fa-cloud-download)",
+          "button:has(.fa-cloud-arrow-down)",
+          "button:has(.fa-download)",
+          "button:has(.pi-cloud-download)",
+          "button:has(.pi-download)",
+          "button:has(.bi-cloud-download)",
+          "button:has(.bi-cloud-arrow-down)",
+          "a:has(.fa-cloud-download)",
+          "a:has(.fa-cloud-arrow-down)",
+          "a:has(.fa-download)",
+          "a:has(.pi-cloud-download)",
+          "a:has(.pi-download)",
+          ".fa-cloud-download",
+          ".fa-cloud-arrow-down",
+          ".fa-download",
+          ".pi-cloud-download",
+          ".pi-download",
+          ".bi-cloud-download",
+          ".bi-cloud-arrow-down",
+          "i[title*='Download' i]",
+          "span[title*='Download' i]"
+        ]
+      },
+      "expected_result": {
+        "description": "Completed non-empty document saved under download_root in its filename-based folder.",
+        "file_saved": true,
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 120000,
+      "max_retries": 0
+    }
+  ]
+}
