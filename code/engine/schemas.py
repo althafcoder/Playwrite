@@ -137,6 +137,19 @@ class TimeoutSettings(BaseModel):
     otp_timeout_ms: int = Field(default=300_000, gt=0)
 
 
+class BatchConfig(BaseModel):
+    """Declarative Excel batch settings for bots that process rows from a workbook."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    input_dir: str = r"C:\Users\c1755\Documents\auto_excel"
+    prospect_column: str = "Prospect Name"
+    download_root: str = r"C:\Users\c1755\Documents\auto_excel\downloads"
+    report_dir: str = r"C:\Users\c1755\Documents\auto_excel\reports"
+    document_type: str = "Loss Runs"
+
+
 class BotDefinition(BaseModel):
     """Declarative bot configuration (no secrets)."""
 
@@ -150,6 +163,7 @@ class BotDefinition(BaseModel):
     workflow_file: str = Field(..., min_length=1)
     account_profile: str = Field(..., min_length=1)
     default_inputs: dict[str, str] = Field(default_factory=dict)
+    batch: BatchConfig | None = None
     timeouts: TimeoutSettings = Field(default_factory=TimeoutSettings)
     headless: bool = False
     is_demo: bool = False

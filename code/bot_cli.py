@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
+from engine.batch_runner import run_iq_batch
 from engine.builder import BuilderError, build_workflow_draft
+from engine.excel_batch import (
+    DEFAULT_BATCH_DOWNLOAD_ROOT,
+    DEFAULT_BATCH_INPUT_DIR,
+    DEFAULT_BATCH_REPORT_DIR,
+    DEFAULT_PROSPECT_COLUMN,
+)
 from engine.profiles import load_local_env, load_profiles
 from engine.runner import resume_run, run_bot
 from engine.schemas import RunRecord, RunStatus
@@ -169,6 +177,84 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     return _print_run_summary(record)
 
 
+def _cmd_batch(args: argparse.Namespace) -> int:
+    if args.bot_id != "iq_acord":
+        raise ValueError(
+            f"Excel batch loss-run mode is currently implemented for 'iq_acord', not '{args.bot_id}'."
+        )
+
+    headless_override: bool | None = None
+    if args.headless:
+        headless_override = True
+    elif args.headed:
+        headless_override = False
+
+    bot = load_bot(args.bot_id)
+    bot_batch = bot.batch
+
+    wb_raw = args.workbook or (os.getenv("BATCH_WORKBOOK") or "").strip() or None
+    dir_raw = (
+        args.input_dir
+        or (os.getenv("BATCH_INPUT_DIR") or "").strip()
+        or (bot_batch.input_dir if bot_batch else None)
+    )
+    sheet_raw = args.sheet or (os.getenv("BATCH_SHEET") or "").strip() or None
+    col_raw = (
+        args.prospect_column
+        or (os.getenv("BATCH_PROSPECT_COLUMN") or "").strip()
+        or (bot_batch.prospect_column if bot_batch else DEFAULT_PROSPECT_COLUMN)
+    )
+    dl_raw = (
+        args.download_root
+        or (os.getenv("BATCH_DOWNLOAD_ROOT") or "").strip()
+        or (bot_batch.download_root if bot_batch else None)
+    )
+    rep_raw = (
+        args.report_dir
+        or (os.getenv("BATCH_REPORT_DIR") or "").strip()
+        or (bot_batch.report_dir if bot_batch else None)
+    )
+
+    summary = run_iq_batch(
+        workbook_path=Path(wb_raw) if wb_raw else None,
+        input_dir=Path(dir_raw) if dir_raw else DEFAULT_BATCH_INPUT_DIR,
+        sheet_name=sheet_raw,
+        prospect_column=col_raw,
+        download_root=Path(dl_raw) if dl_raw else DEFAULT_BATCH_DOWNLOAD_ROOT,
+        report_dir=Path(rep_raw) if rep_raw else DEFAULT_BATCH_REPORT_DIR,
+        profile_id=args.profile,
+        resume_run_id=args.resume_run_id,
+        headless_override=headless_override,
+    )
+
+    print(f"\nExcel Batch Summary ({summary.run_id}):")
+    print(f"  Bot              : {summary.bot_id} (profile '{summary.account_profile}')")
+    print(f"  Source Workbook  : {summary.workbook_path} [{summary.worksheet}]")
+    if summary.backup_path:
+        print(f"  Workbook Backup  : {summary.backup_path}")
+    print(f"  Download Root    : {summary.download_root}")
+    print(f"  Results Report   : {summary.report_path}")
+    print(f"  Checkpoint       : {summary.checkpoint_path}")
+    print(f"  Prospect Rows    : {len(summary.results)}/{summary.total_rows} processed")
+
+    counts: dict[str, int] = {}
+    for res in summary.results:
+        counts[res.status] = counts.get(res.status, 0) + 1
+    for status_name, cnt in sorted(counts.items()):
+        print(f"    - {status_name}: {cnt}")
+
+    if summary.pending_source_update_rows:
+        print(
+            "  WARNING: Source workbook was locked/unavailable; updates are still pending for row(s): "
+            f"{summary.pending_source_update_rows}. Close Excel and resume with --resume-run-id {summary.run_id}.",
+            file=sys.stderr,
+        )
+    if summary.stopped_early_reason:
+        print(f"  Stopped Early    : {summary.stopped_early_reason}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bot_cli",
@@ -216,6 +302,45 @@ def build_parser() -> argparse.ArgumentParser:
     rmode.add_argument("--headless", action="store_true", help="Run Chromium headless.")
     rmode.add_argument("--headed", action="store_true", help="Run Chromium visible (headed).")
     p_res.set_defaults(func=_cmd_resume)
+
+    p_batch = sub.add_parser(
+        "batch",
+        help="Run or resume IQ ACORD Excel batch loss-run downloads.",
+    )
+    p_batch.add_argument(
+        "bot_id",
+        nargs="?",
+        default="iq_acord",
+        help="Bot ID (default: iq_acord).",
+    )
+    p_batch.add_argument("--workbook", default=None, help="Exact path to input .xlsx workbook.")
+    p_batch.add_argument(
+        "--input-dir",
+        default=None,
+        help=f"Input directory to discover a single .xlsx workbook (default: {DEFAULT_BATCH_INPUT_DIR}).",
+    )
+    p_batch.add_argument("--sheet", default=None, help="Optional worksheet name.")
+    p_batch.add_argument(
+        "--prospect-column",
+        default=None,
+        help=f"Prospect column header name (default: '{DEFAULT_PROSPECT_COLUMN}').",
+    )
+    p_batch.add_argument(
+        "--download-root",
+        default=None,
+        help=f"Root folder for prospect/file downloads (default: {DEFAULT_BATCH_DOWNLOAD_ROOT}).",
+    )
+    p_batch.add_argument(
+        "--report-dir",
+        default=None,
+        help=f"Directory for separate Excel run reports (default: {DEFAULT_BATCH_REPORT_DIR}).",
+    )
+    p_batch.add_argument("--profile", default=None, help="Account profile ID override (default: iq_default).")
+    p_batch.add_argument("--resume-run-id", default=None, help="Resume an existing batch run by run_id.")
+    bmode = p_batch.add_mutually_exclusive_group()
+    bmode.add_argument("--headless", action="store_true", help="Run Chromium headless.")
+    bmode.add_argument("--headed", action="store_true", help="Run Chromium visible (headed).")
+    p_batch.set_defaults(func=_cmd_batch)
 
     return parser
 

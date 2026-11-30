@@ -1,18 +1,25 @@
-# IQ Portal ACORD Download (`iq_acord`) — Process Instructions
+# IQ Portal Excel Batch Loss-Run Download (`iq_acord`) — Process Instructions
 
 ## Scope
 - Website: `https://iq.wcinsnow.com/` (allowed domain: `iq.wcinsnow.com`)
-- Authorized actions: read-only navigation and ACORD document download only.
-- Prohibited actions: do not modify or save fields, upload files, delete files, submit, clone, change statuses, or send email.
+- Authorized actions: read-only navigation and downloading all **Loss Runs** attachments for each prospect listed in the input Excel workbook.
+- Prohibited actions: do not modify or save portal fields, upload files, delete files, submit, clone, change statuses, or send email.
 - OTP handling: manual Outlook OTP verification in the visible browser window. Do not add Outlook access.
 
-## Process Steps
-1. Open `https://iq.wcinsnow.com/` (`{profile.portal_url}`).
-2. Enter `{profile.username}` and `{profile.password}` and submit login.
-3. Keep the visible browser open while the user reads the Outlook OTP and completes verification manually. Detect `Quote Management` in the sidebar and continue automatically without terminal confirmation.
-4. Click **Quote Management** in the left sidebar, wait for **Submission Lists**, ensure the **Prospects** tab is active, and wait for the table's **Global Search** input.
-5. Enter `{input.prospect_search}` (default: `Surgical Solutions, LLC`) into the table's **Global Search** input (not the header search icon). Match the unique row whose **Name of Business** equals `{input.expected_prospect_name}` (default: `Surgical Solutions, LLC`), ignoring case and extra whitespace. Stop with `needs_input` if 0 or multiple rows match.
-6. Click the **Edit** (pencil) icon scoped to the matched row only, and confirm the heading `Prospect Name: {input.expected_prospect_name}`.
-7. Click step 3 (**Upload Files**) in the prospect workflow bar and wait for **File Attachments**.
-8. Locate **all** attachment rows whose **File Type** column matches `{input.document_keyword}` (default: `Loss Runs`; matches both `Loss Run` and `Loss Runs`, excluding unrelated types such as `Wage By Class Code` and `Others`). For each matched row, scroll it into view and click the **Download** (cloud) icon in that row's `Download` column only.
-9. Save every completed download to `{input.download_root}\<actual-filename-without-extension>\<actual-filename-with-extension>` using Windows-safe naming, existing-file timestamp protection, and non-empty / non-HTML validation.
+## Excel Input & Output Paths
+- Input directory: `C:\Users\c1755\Documents\auto_excel` (or explicit `--workbook <path.xlsx>`)
+- Prospect column: `Prospect Name` (optional `Prospect ID` / `Quote ID` columns for disambiguation)
+- Download root: `C:\Users\c1755\Documents\auto_excel\downloads\<safe prospect name>\<safe filename without ext>\<safe filename with ext>`
+- Report directory: `C:\Users\c1755\Documents\auto_excel\reports\iq_acord_loss_runs_<timestamp>_<run_id>.xlsx`
+
+## Repeated Batch Flow
+1. Validate the input `.xlsx` workbook, worksheet, `Prospect Name` header, and output folders before opening the browser.
+2. Open `https://iq.wcinsnow.com/`, submit credentials from the `iq_default` account profile (`code/.env`), and wait for manual Outlook OTP verification until `Quote Management` is visible.
+3. For each nonblank prospect row in workbook order:
+   - Open **Quote Management** → **Prospects** tab.
+   - Clear **Global Search**, enter the current Excel prospect name, and wait for results to settle.
+   - Match the unique business name (ignoring case, extra whitespace, and trailing `.` without stripping words or legal suffixes). Record `Not Found` or `Needs Review` if missing/ambiguous.
+   - Click the row-scoped **Edit** (pencil) icon, confirm `Prospect Name`, and open step 3 (**Upload Files**).
+   - Enumerate all **Loss Runs** attachments across all pages (preferring `File Type` / category; excluding ACORD/Supplemental/Others; flagging unclear rows as `Needs Review`).
+   - Download, verify (non-empty, non-HTML), and save each file into its own subfolder under the prospect folder.
+   - Update the source workbook row (after timestamped backup) and separate report (`Summary` + `Files` sheets) before moving to the next prospect.

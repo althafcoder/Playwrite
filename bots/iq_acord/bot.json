@@ -1,18 +1,26 @@
 {
   "bot_id": "iq_acord",
-  "name": "IQ Portal Loss Runs Downloader",
-  "description": "Read-only navigation and multi-file Loss Runs document download from the IQ portal with manual Outlook OTP verification.",
+  "name": "IQ Portal Excel Batch Loss Runs Downloader",
+  "description": "Reads prospects from an Excel workbook, searches each prospect sequentially in the IQ portal, downloads all Loss Runs attachments into per-prospect/per-file folders, updates the source workbook, and writes a separate run report.",
   "website": "https://iq.wcinsnow.com/",
   "allowed_domains": [
     "iq.wcinsnow.com"
   ],
   "workflow_file": "workflow.v1.json",
   "account_profile": "iq_default",
+  "batch": {
+    "enabled": true,
+    "input_dir": "C:\\Users\\c1755\\Documents\\auto_excel",
+    "prospect_column": "Prospect Name",
+    "download_root": "C:\\Users\\c1755\\Documents\\auto_excel\\downloads",
+    "report_dir": "C:\\Users\\c1755\\Documents\\auto_excel\\reports",
+    "document_type": "Loss Runs"
+  },
   "default_inputs": {
     "prospect_search": "Surgical Solutions, LLC",
     "expected_prospect_name": "Surgical Solutions, LLC",
     "document_keyword": "Loss Runs",
-    "download_root": "C:\\Users\\c1755\\Documents\\automation folder"
+    "download_root": "C:\\Users\\c1755\\Documents\\auto_excel\\downloads"
   },
   "timeouts": {
     "element_timeout_ms": 60000,
