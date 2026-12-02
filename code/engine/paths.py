@@ -14,6 +14,7 @@ INSTRUCTIONS_DIR = PROJECT_ROOT / "instructions"
 PROFILES_DIR = PROJECT_ROOT / "profiles"
 RUNTIME_DIR = PROJECT_ROOT / "runtime"
 RUNS_DIR = RUNTIME_DIR / "runs"
+BROWSER_PROFILES_DIR = RUNTIME_DIR / "browser_profiles"
 CHECKPOINT_DB_PATH = RUNTIME_DIR / "checkpoints.sqlite"
 DEFAULT_ENV_PATH = CODE_DIR / ".env"
 

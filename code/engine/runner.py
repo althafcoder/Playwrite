@@ -27,7 +27,7 @@ from .actions import (
 )
 from .adapters import ADAPTER_REGISTRY
 from .browser import BrowserManager
-from .paths import CHECKPOINT_DB_PATH, RUNS_DIR, ensure_runtime_dirs, get_run_dir
+from .paths import BROWSER_PROFILES_DIR, CHECKPOINT_DB_PATH, RUNS_DIR, ensure_runtime_dirs, get_run_dir
 from .profiles import ResolvedCredentials, resolve_account_profile, sanitize_error_text
 from .schemas import (
     ActionType,
@@ -43,12 +43,16 @@ from .validator import load_bot, load_workflow, validate_workflow
 
 # Actions that must NEVER be auto-retried on failure to prevent duplicate auth/OTP/downloads
 NON_RETRYABLE_ACTIONS = {
+    ActionType.LOGIN,
     ActionType.WAIT_FOR_MANUAL_OTP,
     ActionType.DOWNLOAD,
+    ActionType.FOR_EACH,
 }
 NON_RETRYABLE_ADAPTERS = {
     "iq_submit_credentials",
     "iq_download_acord",
+    "adp_submit_credentials",
+    "adp_export_employee_notes",
 }
 
 
@@ -66,6 +70,7 @@ class GraphState(TypedDict, total=False):
     completed_step_ids: list[str]
     output_paths: list[str]
     artifacts: dict[str, str]
+    variables: dict[str, str]
     step_history: list[dict[str, Any]]
     error: str | None
     needs_input_message: str | None
@@ -125,6 +130,7 @@ def _state_to_run_record(
         completed_step_ids=list(state.get("completed_step_ids", [])),
         output_paths=list(state.get("output_paths", [])),
         artifacts=dict(state.get("artifacts", {})),
+        variables=dict(state.get("variables", {})),
         step_history=[StepRecord.model_validate(item) for item in state.get("step_history", [])],
         error=state.get("error"),
         needs_input_message=state.get("needs_input_message"),
@@ -151,9 +157,11 @@ def _build_workflow_graph(
         history = list(state.get("step_history", []))
         output_paths = list(state.get("output_paths", []))
         artifacts = dict(state.get("artifacts", {}))
+        variables = dict(state.get("variables", {}))
 
-        # Keep existing_output_paths synced for download idempotency checks
+        # Keep existing_output_paths and runtime variables synced
         action_ctx.existing_output_paths = list(output_paths)
+        action_ctx.variables = dict(variables)
 
         # Idempotency: skip if step already recorded completed in this session
         if step.id in completed_ids:
@@ -168,12 +176,77 @@ def _build_workflow_graph(
 
         step_label = f"[{idx + 1}/{len(workflow.steps)}] {step.name} ({step.id})"
 
+        # Step-level conditionals (skip_if_visible / only_if_visible)
+        if step.skip_if_visible is not None and is_target_visible_now(
+            action_ctx.page, step.skip_if_visible, action_ctx
+        ):
+            started = _utc_now()
+            msg = f"Skipped because '{step.skip_if_visible.description}' is already visible."
+            log(f"[running] {step_label}: SKIPPED - {msg}")
+            rec = StepRecord(
+                step_id=step.id,
+                step_name=step.name,
+                action=step.action.value,
+                status=StepOutcomeStatus.SKIPPED,
+                started_at=started,
+                finished_at=_utc_now(),
+                message=msg,
+            )
+            completed_ids.append(step.id)
+            history.append(rec.model_dump(mode="json"))
+            next_idx = idx + 1
+            return {
+                "current_step_index": next_idx,
+                "completed_step_ids": completed_ids,
+                "step_history": history,
+                "variables": dict(action_ctx.variables),
+                "status": (
+                    RunStatus.COMPLETED.value
+                    if next_idx >= len(workflow.steps)
+                    else RunStatus.RUNNING.value
+                ),
+            }
+
+        if step.only_if_visible is not None and not is_target_visible_now(
+            action_ctx.page, step.only_if_visible, action_ctx
+        ):
+            started = _utc_now()
+            msg = f"Skipped because optional target '{step.only_if_visible.description}' is not visible."
+            log(f"[running] {step_label}: SKIPPED - {msg}")
+            rec = StepRecord(
+                step_id=step.id,
+                step_name=step.name,
+                action=step.action.value,
+                status=StepOutcomeStatus.SKIPPED,
+                started_at=started,
+                finished_at=_utc_now(),
+                message=msg,
+            )
+            completed_ids.append(step.id)
+            history.append(rec.model_dump(mode="json"))
+            next_idx = idx + 1
+            return {
+                "current_step_index": next_idx,
+                "completed_step_ids": completed_ids,
+                "step_history": history,
+                "variables": dict(action_ctx.variables),
+                "status": (
+                    RunStatus.COMPLETED.value
+                    if next_idx >= len(workflow.steps)
+                    else RunStatus.RUNNING.value
+                ),
+            }
+
         # Manual OTP step: check if already authenticated before interrupting
         if step.action == ActionType.WAIT_FOR_MANUAL_OTP:
             indicator = step.expected_result.target or step.target
             if indicator is not None and is_target_visible_now(action_ctx.page, indicator, action_ctx):
                 started = _utc_now()
-                wait_for_loaders_to_clear(action_ctx.page, action_ctx.navigation_timeout_ms)
+                wait_for_loaders_to_clear(
+                    action_ctx.page,
+                    action_ctx.navigation_timeout_ms,
+                    action_ctx.extra_loader_selectors,
+                )
                 log(f"[running] {step_label}: already authenticated; continuing automatically.")
                 rec = StepRecord(
                     step_id=step.id,
@@ -230,6 +303,39 @@ def _build_workflow_graph(
                     handler = ACTION_REGISTRY[step.action]
 
                 outcome = handler(step, action_ctx)
+                if outcome.run_status_override in {
+                    RunStatus.PARTIAL.value,
+                    RunStatus.NO_NOTES.value,
+                    RunStatus.NOT_FOUND.value,
+                }:
+                    for p in outcome.output_paths:
+                        if p not in output_paths:
+                            output_paths.append(p)
+                    artifacts.update(outcome.artifacts)
+                    completed_ids.append(step.id)
+
+                    rec = StepRecord(
+                        step_id=step.id,
+                        step_name=step.name,
+                        action=step.action.value,
+                        status=StepOutcomeStatus.SUCCEEDED,
+                        started_at=started,
+                        finished_at=_utc_now(),
+                        message=outcome.message,
+                        output_paths=outcome.output_paths,
+                    )
+                    history.append(rec.model_dump(mode="json"))
+                    log(f"[{outcome.run_status_override}] {step_label}: {outcome.message}")
+                    return {
+                        "current_step_index": idx + 1,
+                        "completed_step_ids": completed_ids,
+                        "output_paths": output_paths,
+                        "artifacts": artifacts,
+                        "variables": dict(action_ctx.variables),
+                        "step_history": history,
+                        "status": outcome.run_status_override,
+                    }
+
                 verify_expected_result(step, action_ctx, outcome.output_paths)
 
                 for p in outcome.output_paths:
@@ -259,6 +365,7 @@ def _build_workflow_graph(
                     "completed_step_ids": completed_ids,
                     "output_paths": output_paths,
                     "artifacts": artifacts,
+                    "variables": dict(action_ctx.variables),
                     "step_history": history,
                     "status": (
                         RunStatus.COMPLETED.value
@@ -290,7 +397,11 @@ def _build_workflow_graph(
             except Exception as exc:
                 last_exc = exc
                 if attempt < max_attempts:
-                    log(f"[running] {step_label}: retry {attempt}/{max_attempts - 1} after transient error...")
+                    clean_retry_err = sanitize_error_text(str(exc), action_ctx.credentials)
+                    log(
+                        f"[running] {step_label}: retry {attempt}/{max_attempts - 1} "
+                        f"after transient error: {clean_retry_err}"
+                    )
                     continue
 
         clean_err = sanitize_error_text(str(last_exc), action_ctx.credentials)
@@ -449,11 +560,17 @@ def _execute_graph_with_live_browser(
     ensure_runtime_dirs(bot.bot_id, run_id)
 
     headless = bot.headless if headless_override is None else headless_override
+    user_data_dir: Path | None = None
+    if bot.persist_session:
+        base_profiles = (runs_dir.parent / "browser_profiles") if runs_dir else BROWSER_PROFILES_DIR
+        user_data_dir = base_profiles / credentials.profile_id
+
     browser_manager = BrowserManager(
         headless=headless,
         element_timeout_ms=bot.timeouts.element_timeout_ms,
         navigation_timeout_ms=bot.timeouts.navigation_timeout_ms,
         allowed_domains=bot.allowed_domains,
+        user_data_dir=user_data_dir,
     )
 
     initial_state: GraphState = {
@@ -468,6 +585,7 @@ def _execute_graph_with_live_browser(
         "completed_step_ids": [],
         "output_paths": list(existing_output_paths or []),
         "artifacts": {},
+        "variables": {},
         "step_history": [],
         "error": None,
         "needs_input_message": None,
@@ -480,6 +598,8 @@ def _execute_graph_with_live_browser(
 
     try:
         page = browser_manager.start()
+        run_dir = (runs_dir or RUNS_DIR) / bot.bot_id / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
         action_ctx = ActionContext(
             page=page,
             browser_manager=browser_manager,
@@ -490,6 +610,10 @@ def _execute_graph_with_live_browser(
             navigation_timeout_ms=bot.timeouts.navigation_timeout_ms,
             otp_timeout_ms=bot.timeouts.otp_timeout_ms,
             existing_output_paths=list(existing_output_paths or []),
+            extra_loader_selectors=list(bot.loader_selectors),
+            forbidden_action_labels=list(bot.forbidden_action_labels),
+            run_id=run_id,
+            run_dir=run_dir,
         )
 
         with SqliteSaver.from_conn_string(str(db_path)) as checkpointer:
@@ -525,7 +649,11 @@ def _execute_graph_with_live_browser(
                 try:
                     assert indicator is not None
                     resolve_locator(page, indicator, action_ctx, timeout_ms=timeout_ms)
-                    wait_for_loaders_to_clear(page, bot.timeouts.navigation_timeout_ms)
+                    wait_for_loaders_to_clear(
+                        page,
+                        bot.timeouts.navigation_timeout_ms,
+                        action_ctx.extra_loader_selectors,
+                    )
                     resume_payload = {"authenticated": True}
                 except Exception as exc:
                     resume_payload = {"authenticated": False, "error": str(exc)}

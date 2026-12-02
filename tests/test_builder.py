@@ -202,3 +202,99 @@ def test_builder_requires_api_key_when_no_client_injected(
             instructions_root=instr_root,
             env_path=tmp_path / "nonexistent.env",
         )
+
+
+def test_builder_auto_loads_observations_and_converts_generic_complex_actions(tmp_path: Path) -> None:
+    bots_dir, instr_root = _setup_sample_bot(tmp_path)
+    obs_dir = instr_root / "sample_bot" / "observations"
+    obs_dir.mkdir(parents=True)
+    (obs_dir / "01_workspace.json").write_text(
+        json.dumps(
+            {
+                "screen_name": "workspace",
+                "has_iframes": True,
+                "frames": [
+                    {
+                        "name": "notes_iframe",
+                        "is_main": False,
+                        "interactive_elements": [
+                            {"tag": "textarea", "suggested_selector": "#shadow-desc", "in_shadow_dom": True}
+                        ],
+                    }
+                ],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    parsed_payload = WorkflowBuilderOutput(
+        outcome="draft_workflow",
+        summary="Pure-JSON complex workflow using observed iframe & Shadow DOM selectors.",
+        required_inputs=["download_root"],
+        steps=[
+            BuilderStepDraft(
+                id="login_step",
+                name="2-Step Login",
+                action="login",
+                description="Sign in with profile credentials",
+                skip_if_visible_text="Workspace Home",
+                expected_description="Workspace loaded",
+                expected_text="Workspace Home",
+            ),
+            BuilderStepDraft(
+                id="extract_shadow",
+                name="Extract Shadow Description",
+                action="extract_text",
+                description="Read verbatim Shadow DOM note body",
+                save_as="note_body",
+                target_description="Shadow note textarea",
+                target_selectors=["#shadow-desc"],
+                target_search_all_frames=True,
+                expected_description="Extracted note body",
+            ),
+            BuilderStepDraft(
+                id="write_note",
+                name="Write Note File",
+                action="write_file",
+                description="Write extracted note body to UTF-8 text file",
+                output_root_input="{input.download_root}",
+                params_json=json.dumps({"filename": "note.txt", "content": "{var.note_body}"}),
+                expected_description="File saved",
+                expected_file_saved=True,
+            ),
+        ],
+        unresolved_items=[],
+        needs_micro_adapter=["Custom canvas signature pad if encountered"],
+        questions=[],
+    )
+
+    client = _FakeOpenAIClient(
+        lambda _kw: SimpleNamespace(status="completed", output=[], output_parsed=parsed_payload)
+    )
+
+    res = build_workflow_draft(
+        "sample_bot",
+        bots_dir=bots_dir,
+        instructions_root=instr_root,
+        client=client,
+    )
+
+    assert res.outcome == "draft_workflow"
+    assert res.validation_errors == []
+    assert res.needs_micro_adapter == ["Custom canvas signature pad if encountered"]
+    assert res.draft_path is not None and res.draft_path.exists()
+
+    # Verify observation JSON was automatically injected into the prompt sent to OpenAI
+    sent_text = client.responses.calls[0]["input"][0]["content"][0]["text"]
+    assert "01_workspace.json" in sent_text
+    assert "#shadow-desc" in sent_text
+
+    # Verify generated draft JSON preserved frame targeting, save_as, skip_if_visible, and params_json
+    saved_wf = json.loads(res.draft_path.read_text(encoding="utf-8"))
+    assert saved_wf["steps"][0]["action"] == "login"
+    assert saved_wf["steps"][0]["skip_if_visible"]["text"] == "Workspace Home"
+    assert saved_wf["steps"][1]["save_as"] == "note_body"
+    assert saved_wf["steps"][1]["target"]["search_all_frames"] is True
+    assert saved_wf["steps"][2]["action"] == "write_file"
+    assert saved_wf["steps"][2]["params"]["filename"] == "note.txt"

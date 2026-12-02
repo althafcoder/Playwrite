@@ -7,8 +7,15 @@ import os
 import sys
 from pathlib import Path
 
+from engine.adp_batch_runner import run_adp_batch
+from engine.adp_excel_batch import (
+    DEFAULT_ADP_EXCEL_DIR,
+    DEFAULT_ADP_OUTPUT_ROOT,
+    DEFAULT_ADP_REPORT_DIR,
+)
 from engine.batch_runner import run_iq_batch
 from engine.builder import BuilderError, build_workflow_draft
+from engine.inspector import inspect_bot_interactive
 from engine.excel_batch import (
     DEFAULT_BATCH_DOWNLOAD_ROOT,
     DEFAULT_BATCH_INPUT_DIR,
@@ -39,6 +46,22 @@ def _print_run_summary(record: RunRecord) -> int:
     print(f"  Bot              : {record.bot_id} (workflow v{record.workflow_version})")
     print(f"  Account Profile  : {record.account_profile}")
     print(f"  Status           : {record.status.value}")
+    if record.artifacts.get("employee_search_identifier"):
+        print(f"  Employee Search  : {record.artifacts['employee_search_identifier']}")
+    if record.artifacts.get("selected_employee_name"):
+        print(f"  Selected Employee: {record.artifacts['selected_employee_name']}")
+    if record.artifacts.get("selected_position_id"):
+        print(f"  Position ID      : {record.artifacts['selected_position_id']}")
+    if "notes_discovered" in record.artifacts:
+        print(f"  Notes Discovered : {record.artifacts['notes_discovered']}")
+    if "completed_pairs" in record.artifacts:
+        print(f"  Completed Pairs  : {record.artifacts['completed_pairs']}")
+    if "failed_or_incomplete_notes" in record.artifacts:
+        print(f"  Incomplete/Failed: {record.artifacts['failed_or_incomplete_notes']}")
+    if record.artifacts.get("output_folder"):
+        print(f"  Output Folder    : {record.artifacts['output_folder']}")
+    if record.artifacts.get("manifest_path"):
+        print(f"  Run Manifest     : {record.artifacts['manifest_path']}")
     if record.artifacts.get("original_filename"):
         print(f"  Original Filename: {record.artifacts['original_filename']}")
     if record.output_paths:
@@ -50,9 +73,9 @@ def _print_run_summary(record: RunRecord) -> int:
     if record.error:
         print(f"  Error            : {record.error}", file=sys.stderr)
 
-    if record.status == RunStatus.COMPLETED:
+    if record.status in {RunStatus.COMPLETED, RunStatus.NO_NOTES}:
         return 0
-    if record.status == RunStatus.NEEDS_INPUT:
+    if record.status in {RunStatus.NEEDS_INPUT, RunStatus.NOT_FOUND}:
         return 2
     return 1
 
@@ -130,6 +153,10 @@ def _cmd_build(args: argparse.Namespace) -> int:
         print("Unresolved Items:")
         for item in res.unresolved_items:
             print(f"  - {item}")
+    if res.needs_micro_adapter:
+        print("Suggested Micro-Adapters (Rule of Two):")
+        for item in res.needs_micro_adapter:
+            print(f"  - {item}")
     if res.questions:
         print("Questions:")
         for q in res.questions:
@@ -138,6 +165,14 @@ def _cmd_build(args: argparse.Namespace) -> int:
         print("Draft Validation Notes (must be resolved before marking ready):")
         for err in res.validation_errors:
             print(f"  - {err}")
+    return 0
+
+
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    saved = inspect_bot_interactive(args.bot_id)
+    print(f"\nCaptured {len(saved)} observation bundle(s) for '{args.bot_id}'.")
+    for p in saved:
+        print(f"  - {p}")
     return 0
 
 
@@ -178,16 +213,78 @@ def _cmd_resume(args: argparse.Namespace) -> int:
 
 
 def _cmd_batch(args: argparse.Namespace) -> int:
-    if args.bot_id != "iq_acord":
-        raise ValueError(
-            f"Excel batch loss-run mode is currently implemented for 'iq_acord', not '{args.bot_id}'."
-        )
-
     headless_override: bool | None = None
     if args.headless:
         headless_override = True
     elif args.headed:
         headless_override = False
+
+    if args.bot_id == "adp_employee_notes_single":
+        bot = load_bot(args.bot_id)
+        bot_batch = bot.batch
+
+        wb_raw = args.workbook or (os.getenv("ADP_BATCH_WORKBOOK") or "").strip() or None
+        dir_raw = (
+            args.input_dir
+            or (os.getenv("ADP_BATCH_INPUT_DIR") or "").strip()
+            or (bot_batch.input_dir if bot_batch else None)
+        )
+        sheet_raw = args.sheet or (os.getenv("ADP_BATCH_SHEET") or "").strip() or None
+        out_raw = (
+            args.output_root
+            or args.download_root
+            or (os.getenv("ADP_BATCH_OUTPUT_ROOT") or "").strip()
+            or (bot_batch.output_root if bot_batch and bot_batch.output_root else None)
+            or bot.default_inputs.get("output_root")
+        )
+        rep_raw = (
+            args.report_dir
+            or (os.getenv("ADP_BATCH_REPORT_DIR") or "").strip()
+            or (bot_batch.report_dir if bot_batch else None)
+        )
+
+        summary = run_adp_batch(
+            workbook_path=Path(wb_raw) if wb_raw else None,
+            input_dir=Path(dir_raw) if dir_raw else DEFAULT_ADP_EXCEL_DIR,
+            sheet_name=sheet_raw,
+            output_root=Path(out_raw) if out_raw else DEFAULT_ADP_OUTPUT_ROOT,
+            report_dir=Path(rep_raw) if rep_raw else DEFAULT_ADP_REPORT_DIR,
+            profile_id=args.profile,
+            resume_run_id=args.resume_run_id,
+            headless_override=headless_override,
+        )
+
+        print(f"\nADP Excel Batch Summary ({summary.run_id}):")
+        print(f"  Bot              : {summary.bot_id} (profile '{summary.account_profile}')")
+        print(f"  Source Workbook  : {summary.workbook_path} [{summary.worksheet}]")
+        if summary.backup_path:
+            print(f"  Workbook Backup  : {summary.backup_path}")
+        print(f"  Output Root      : {summary.output_root}")
+        print(f"  Results Report   : {summary.report_path}")
+        print(f"  Checkpoint       : {summary.checkpoint_path}")
+        print(f"  Employee Rows    : {len(summary.results)}/{summary.total_rows} processed")
+
+        counts: dict[str, int] = {}
+        for res in summary.results:
+            counts[res.status_code] = counts.get(res.status_code, 0) + 1
+        for status_name, cnt in sorted(counts.items()):
+            print(f"    - {status_name}: {cnt}")
+
+        if summary.pending_source_update_rows:
+            print(
+                "  WARNING: Source workbook was locked/unavailable; updates are still pending for row(s): "
+                f"{summary.pending_source_update_rows}. Close Excel and resume with --resume-run-id {summary.run_id}.",
+                file=sys.stderr,
+            )
+        if summary.stopped_early_reason:
+            print(f"  Stopped Early    : {summary.stopped_early_reason}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.bot_id != "iq_acord":
+        raise ValueError(
+            f"Excel batch mode is supported for 'iq_acord' and 'adp_employee_notes_single', not '{args.bot_id}'."
+        )
 
     bot = load_bot(args.bot_id)
     bot_batch = bot.batch
@@ -282,6 +379,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--max-attempts", type=int, default=2, help="Max bounded generation attempts (default: 2).")
     p_build.set_defaults(func=_cmd_build)
 
+    p_inspect = sub.add_parser(
+        "inspect",
+        help="Interactively capture non-secret live DOM, iframe, and Shadow DOM observations for a bot.",
+    )
+    p_inspect.add_argument("bot_id", help="Registered bot ID to inspect.")
+    p_inspect.set_defaults(func=_cmd_inspect)
+
     p_run = sub.add_parser("run", help="Run a validated bot workflow.")
     p_run.add_argument("bot_id", help="Registered bot ID (e.g., iq_acord).")
     p_run.add_argument("--profile", default=None, help="Account profile ID override.")
@@ -305,30 +409,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_batch = sub.add_parser(
         "batch",
-        help="Run or resume IQ ACORD Excel batch loss-run downloads.",
+        help="Run or resume Excel batch execution (iq_acord or adp_employee_notes_single).",
     )
     p_batch.add_argument(
         "bot_id",
         nargs="?",
         default="iq_acord",
-        help="Bot ID (default: iq_acord).",
+        help="Bot ID (iq_acord or adp_employee_notes_single; default: iq_acord).",
     )
     p_batch.add_argument("--workbook", default=None, help="Exact path to input .xlsx workbook.")
     p_batch.add_argument(
         "--input-dir",
         default=None,
-        help=f"Input directory to discover a single .xlsx workbook (default: {DEFAULT_BATCH_INPUT_DIR}).",
+        help="Input directory to discover a single .xlsx workbook (defaults to bot.json batch.input_dir).",
     )
     p_batch.add_argument("--sheet", default=None, help="Optional worksheet name.")
     p_batch.add_argument(
         "--prospect-column",
         default=None,
-        help=f"Prospect column header name (default: '{DEFAULT_PROSPECT_COLUMN}').",
+        help=f"Prospect column header name for iq_acord (default: '{DEFAULT_PROSPECT_COLUMN}').",
     )
     p_batch.add_argument(
         "--download-root",
         default=None,
-        help=f"Root folder for prospect/file downloads (default: {DEFAULT_BATCH_DOWNLOAD_ROOT}).",
+        help=f"Root folder for iq_acord downloads (default: {DEFAULT_BATCH_DOWNLOAD_ROOT}).",
+    )
+    p_batch.add_argument(
+        "--output-root",
+        default=None,
+        help=f"Root folder for ADP Employee Notes folders (default: {DEFAULT_ADP_OUTPUT_ROOT}).",
     )
     p_batch.add_argument(
         "--report-dir",

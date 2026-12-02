@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
@@ -17,11 +18,13 @@ class BrowserManager:
         element_timeout_ms: int = 60_000,
         navigation_timeout_ms: int = 120_000,
         allowed_domains: list[str] | None = None,
+        user_data_dir: Path | None = None,
     ) -> None:
         self.headless = headless
         self.element_timeout_ms = element_timeout_ms
         self.navigation_timeout_ms = navigation_timeout_ms
         self.allowed_domains = [d.lower() for d in (allowed_domains or [])]
+        self.user_data_dir = user_data_dir
 
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
@@ -44,9 +47,54 @@ class BrowserManager:
             return self.page
 
         self._playwright = sync_playwright().start()
-        self._browser = self._playwright.chromium.launch(headless=self.headless)
-        self._context = self._browser.new_context(accept_downloads=True)
-        self._page = self._context.new_page()
+        if self.user_data_dir is not None:
+            self.user_data_dir.mkdir(parents=True, exist_ok=True)
+            if not self.headless:
+                try:
+                    self._context = self._playwright.chromium.launch_persistent_context(
+                        user_data_dir=str(self.user_data_dir),
+                        headless=False,
+                        channel="chrome",
+                        accept_downloads=True,
+                        viewport={"width": 1440, "height": 900},
+                    )
+                except Exception:
+                    self._context = self._playwright.chromium.launch_persistent_context(
+                        user_data_dir=str(self.user_data_dir),
+                        headless=False,
+                        accept_downloads=True,
+                        viewport={"width": 1440, "height": 900},
+                    )
+            else:
+                self._context = self._playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(self.user_data_dir),
+                    headless=True,
+                    accept_downloads=True,
+                    viewport={"width": 1440, "height": 900},
+                )
+            pages = self._context.pages
+            self._page = pages[0] if pages else self._context.new_page()
+            for extra_page in pages[1:]:
+                try:
+                    extra_page.close()
+                except Exception:
+                    pass
+        else:
+            if not self.headless:
+                try:
+                    self._browser = self._playwright.chromium.launch(
+                        headless=False, channel="chrome"
+                    )
+                except Exception:
+                    self._browser = self._playwright.chromium.launch(headless=False)
+            else:
+                self._browser = self._playwright.chromium.launch(headless=True)
+            self._context = self._browser.new_context(
+                accept_downloads=True,
+                viewport={"width": 1440, "height": 900},
+            )
+            self._page = self._context.new_page()
+
         self._page.set_default_timeout(self.element_timeout_ms)
         self._page.set_default_navigation_timeout(self.navigation_timeout_ms)
         return self._page

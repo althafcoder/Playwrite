@@ -1,0 +1,35 @@
+{
+  "bot_id": "adp_employee_notes_single",
+  "name": "ADP Employee Notes — Single Employee",
+  "description": "Exports every Employee Note for one selected employee from ADP Workforce Now as a verified clipped Details-panel screenshot PDF and editable verbatim UTF-8 .txt pair.",
+  "website": "https://workforcenow.adp.com/theme/admin.html#/home",
+  "allowed_domains": [
+    "workforcenow.adp.com",
+    "online.adp.com",
+    "signin.adp.com",
+    "accounts.adp.com"
+  ],
+  "workflow_file": "workflow.v1.json",
+  "account_profile": "adp_employee_notes",
+  "default_inputs": {
+    "employee_search_identifier": "14ZOX2C1E",
+    "people_filter": "all employees",
+    "display_results": "By Position",
+    "output_root": "C:\\Users\\c1755\\Documents\\ADP_Employee_Notes"
+  },
+  "batch": {
+    "enabled": true,
+    "input_dir": "C:\\Users\\c1755\\Documents\\ADP_excel",
+    "output_root": "C:\\Users\\c1755\\Documents\\ADP_Employee_Notes",
+    "report_dir": "C:\\Users\\c1755\\Documents\\ADP_excel\\reports",
+    "document_type": "Employee Notes"
+  },
+  "timeouts": {
+    "element_timeout_ms": 60000,
+    "navigation_timeout_ms": 120000,
+    "otp_timeout_ms": 300000
+  },
+  "headless": false,
+  "persist_session": true,
+  "is_demo": false
+}

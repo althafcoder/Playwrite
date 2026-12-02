@@ -26,6 +26,11 @@ REGISTERED_ADAPTERS = {
     "iq_open_upload_files",
     "iq_download_acord",
     "iq_download_attachments",
+    "adp_submit_credentials",
+    "adp_open_employee_notes",
+    "adp_select_all_employees_filter",
+    "adp_search_and_select_employee",
+    "adp_export_employee_notes",
 }
 
 ACTIONS_REQUIRING_TARGET = {
@@ -34,7 +39,14 @@ ACTIONS_REQUIRING_TARGET = {
     ActionType.WAIT_FOR,
     ActionType.DOWNLOAD,
     ActionType.VERIFY,
+    ActionType.SELECT_OPTION,
+    ActionType.CHECK,
+    ActionType.EXTRACT_TEXT,
+    ActionType.CAPTURE_PDF,
 }
+
+ALLOWED_SCROLL_DIRECTIONS = {"into_view", "top", "bottom", "down", "up"}
+ALLOWED_SWITCH_TAB_MODES = {"latest", "main", "index", "url_contains"}
 
 
 @dataclass
@@ -112,8 +124,10 @@ def substitute_data_template(
     credentials: ResolvedCredentials | None = None,
     *,
     default_portal_url: str | None = None,
+    variables: dict[str, str] | None = None,
+    item: dict[str, Any] | None = None,
 ) -> str:
-    """Safely substitute declared {input.<key>} and {profile.<field>} tokens as plain data.
+    """Safely substitute declared {input.*}, {profile.*}, {var.*}, and {item.*} tokens as plain data.
 
     Never evaluates expressions, code, or shell commands.
     """
@@ -137,6 +151,16 @@ def substitute_data_template(
             if credentials is None:
                 raise ValueError(f"Credentials are required to resolve '{{{token}}}'.")
             return getattr(credentials, field_name)
+        if token.startswith("var."):
+            var_name = token[len("var.") :]
+            if variables is None or var_name not in variables:
+                raise KeyError(f"Missing runtime variable '{var_name}' for template '{{{token}}}'.")
+            return str(variables[var_name])
+        if token.startswith("item."):
+            item_key = token[len("item.") :]
+            if item is None or item_key not in item:
+                raise KeyError(f"Missing loop item field '{item_key}' for template '{{{token}}}'.")
+            return str(item[item_key])
         raise ValueError(f"Unsupported template token '{{{token}}}'.")
 
     return TEMPLATE_TOKEN_RE.sub(replacer, value)
@@ -215,99 +239,239 @@ def validate_workflow(
     if "download_root" in merged_inputs and merged_inputs["download_root"]:
         _validate_local_path_value(merged_inputs["download_root"], "Input 'download_root'", errors)
 
+    if "output_root" in merged_inputs and merged_inputs["output_root"]:
+        _validate_local_path_value(merged_inputs["output_root"], "Input 'output_root'", errors)
+
     seen_step_ids: set[str] = set()
-    for step in workflow.steps:
-        if step.id in seen_step_ids:
-            errors.append(f"Duplicate step ID '{step.id}'.")
-        seen_step_ids.add(step.id)
+    known_vars: set[str] = set()
 
-        if step.adapter and step.adapter not in REGISTERED_ADAPTERS:
-            errors.append(
-                f"Step '{step.id}' references unknown adapter '{step.adapter}'. "
-                f"Registered adapters: {', '.join(sorted(REGISTERED_ADAPTERS))}."
-            )
+    def _validate_step_list(steps: list[Any], *, in_loop: bool = False) -> None:
+        for step in steps:
+            if step.id in seen_step_ids:
+                errors.append(f"Duplicate step ID '{step.id}'.")
+            seen_step_ids.add(step.id)
 
-        # Check all template tokens in params, target, and expected_result
-        step_dump = step.model_dump()
-        for token in _extract_tokens_from_value(step_dump):
-            if token.startswith("input."):
-                key = token[len("input.") :]
-                if key not in merged_inputs or not str(merged_inputs[key]).strip():
-                    errors.append(
-                        f"Step '{step.id}' references missing or empty input '{{{token}}}'."
-                    )
-            elif token.startswith("profile."):
-                field_name = token[len("profile.") :]
-                if field_name not in ALLOWED_PROFILE_FIELDS:
-                    errors.append(
-                        f"Step '{step.id}' references unsupported profile token '{{{token}}}'."
-                    )
-            else:
+            if step.adapter and step.adapter not in REGISTERED_ADAPTERS:
                 errors.append(
-                    f"Step '{step.id}' uses unsupported template expression '{{{token}}}'."
+                    f"Step '{step.id}' references unknown adapter '{step.adapter}'. "
+                    f"Registered adapters: {', '.join(sorted(REGISTERED_ADAPTERS))}."
                 )
 
-        # Validate action-specific parameters and targets
-        if step.action == ActionType.NAVIGATE:
-            raw_url = step.params.get("url")
-            if not raw_url or not isinstance(raw_url, str):
-                errors.append(f"Step '{step.id}' (navigate) requires a string 'url' parameter.")
-            else:
-                try:
-                    resolved_url = substitute_data_template(
-                        raw_url,
-                        merged_inputs,
-                        default_portal_url=portal_url or bot.website,
-                    )
-                    parsed = urlparse(resolved_url)
-                    if parsed.scheme not in {"http", "https"}:
+            # Check all template tokens in params, target, conditionals, loop, and expected_result
+            # (sub_steps are validated recursively with in_loop=True so inner save_as/{item.*} resolve properly)
+            step_dump = step.model_dump(exclude={"sub_steps"})
+            for token in _extract_tokens_from_value(step_dump):
+                if token.startswith("input."):
+                    key = token[len("input.") :]
+                    if key not in merged_inputs or not str(merged_inputs[key]).strip():
                         errors.append(
-                            f"Step '{step.id}' (navigate) URL must use http or https: {resolved_url}"
+                            f"Step '{step.id}' references missing or empty input '{{{token}}}'."
                         )
-                    elif not is_domain_allowed(parsed.hostname or "", bot.allowed_domains):
+                elif token.startswith("profile."):
+                    field_name = token[len("profile.") :]
+                    if field_name not in ALLOWED_PROFILE_FIELDS:
                         errors.append(
-                            f"Step '{step.id}' (navigate) URL host '{parsed.hostname}' is outside "
-                            f"allowed_domains {bot.allowed_domains}."
+                            f"Step '{step.id}' references unsupported profile token '{{{token}}}'."
                         )
-                except Exception as exc:
-                    errors.append(f"Step '{step.id}' (navigate) URL could not be resolved: {exc}")
-
-        elif step.action == ActionType.FILL:
-            if "value" not in step.params:
-                errors.append(f"Step '{step.id}' (fill) requires a 'value' parameter.")
-
-        elif step.action == ActionType.DOWNLOAD:
-            dl_root_param = step.params.get("download_root")
-            if dl_root_param and isinstance(dl_root_param, str):
-                try:
-                    resolved_dl = substitute_data_template(
-                        dl_root_param,
-                        merged_inputs,
-                        default_portal_url=portal_url or bot.website,
+                elif token.startswith("var."):
+                    var_name = token[len("var.") :]
+                    if var_name not in known_vars:
+                        errors.append(
+                            f"Step '{step.id}' references undeclared variable '{{{token}}}' "
+                            "(no earlier step defines save_as with this name)."
+                        )
+                elif token.startswith("item."):
+                    if not in_loop:
+                        errors.append(
+                            f"Step '{step.id}' references loop item token '{{{token}}}' outside a for_each loop."
+                        )
+                else:
+                    errors.append(
+                        f"Step '{step.id}' uses unsupported template expression '{{{token}}}'."
                     )
-                    _validate_local_path_value(
-                        resolved_dl, f"Step '{step.id}' download_root", errors
-                    )
-                except Exception as exc:
-                    errors.append(f"Step '{step.id}' download_root invalid: {exc}")
 
-        if step.action in ACTIONS_REQUIRING_TARGET and not step.adapter:
-            if step.target is None:
-                errors.append(f"Step '{step.id}' ({step.action.value}) requires a target.")
-            else:
+            # Validate optional conditional targets
+            if step.skip_if_visible is not None:
+                _validate_target(step.skip_if_visible, step.id, "skip_if_visible", errors)
+            if step.only_if_visible is not None:
+                _validate_target(step.only_if_visible, step.id, "only_if_visible", errors)
+
+            # Validate action-specific parameters and targets
+            if step.action == ActionType.NAVIGATE:
+                raw_url = step.params.get("url")
+                if not raw_url or not isinstance(raw_url, str):
+                    errors.append(f"Step '{step.id}' (navigate) requires a string 'url' parameter.")
+                elif "{var." not in raw_url and "{item." not in raw_url:
+                    try:
+                        resolved_url = substitute_data_template(
+                            raw_url,
+                            merged_inputs,
+                            default_portal_url=portal_url or bot.website,
+                        )
+                        parsed = urlparse(resolved_url)
+                        if parsed.scheme not in {"http", "https"}:
+                            errors.append(
+                                f"Step '{step.id}' (navigate) URL must use http or https: {resolved_url}"
+                            )
+                        elif not is_domain_allowed(parsed.hostname or "", bot.allowed_domains):
+                            errors.append(
+                                f"Step '{step.id}' (navigate) URL host '{parsed.hostname}' is outside "
+                                f"allowed_domains {bot.allowed_domains}."
+                            )
+                    except Exception as exc:
+                        errors.append(f"Step '{step.id}' (navigate) URL could not be resolved: {exc}")
+
+            elif step.action == ActionType.FILL:
+                if "value" not in step.params:
+                    errors.append(f"Step '{step.id}' (fill) requires a 'value' parameter.")
+
+            elif step.action == ActionType.SELECT_OPTION and not step.adapter:
+                if not any(k in step.params for k in ("value", "label", "index")):
+                    errors.append(
+                        f"Step '{step.id}' (select_option) requires 'value', 'label', or 'index' in params."
+                    )
+
+            elif step.action == ActionType.WRITE_FILE and not step.adapter:
+                has_path = bool(step.params.get("path"))
+                has_root_and_file = bool(step.params.get("output_root")) and bool(step.params.get("filename"))
+                if not (has_path or has_root_and_file):
+                    errors.append(
+                        f"Step '{step.id}' (write_file) requires either 'path' or both 'output_root' and 'filename'."
+                    )
+                for path_key in ("output_root", "path"):
+                    raw_p = step.params.get(path_key)
+                    if isinstance(raw_p, str) and raw_p.strip():
+                        if "{var." not in raw_p and "{item." not in raw_p:
+                            try:
+                                resolved_p = substitute_data_template(
+                                    raw_p,
+                                    merged_inputs,
+                                    default_portal_url=portal_url or bot.website,
+                                )
+                                _validate_local_path_value(
+                                    resolved_p, f"Step '{step.id}' {path_key}", errors
+                                )
+                            except Exception as exc:
+                                errors.append(f"Step '{step.id}' {path_key} invalid: {exc}")
+                        elif ".." in Path(raw_p).parts:
+                            errors.append(
+                                f"Step '{step.id}' {path_key} must not contain parent traversal ('..'): {raw_p}"
+                            )
+
+            elif step.action == ActionType.SCROLL and not step.adapter:
+                direction = str(step.params.get("direction", "into_view")).strip().lower()
+                if direction not in ALLOWED_SCROLL_DIRECTIONS:
+                    errors.append(
+                        f"Step '{step.id}' (scroll) has invalid direction '{direction}'. "
+                        f"Allowed: {', '.join(sorted(ALLOWED_SCROLL_DIRECTIONS))}."
+                    )
+
+            elif step.action == ActionType.SWITCH_TAB and not step.adapter:
+                mode = str(step.params.get("mode", "latest")).strip().lower()
+                if mode not in ALLOWED_SWITCH_TAB_MODES:
+                    errors.append(
+                        f"Step '{step.id}' (switch_tab) has invalid mode '{mode}'. "
+                        f"Allowed: {', '.join(sorted(ALLOWED_SWITCH_TAB_MODES))}."
+                    )
+
+            elif step.action == ActionType.CAPTURE_PDF and not step.adapter:
+                has_path = bool(step.params.get("path"))
+                has_root_and_file = bool(step.params.get("output_root")) and bool(step.params.get("filename"))
+                if not (has_path or has_root_and_file):
+                    errors.append(
+                        f"Step '{step.id}' (capture_pdf) requires either 'path' or both 'output_root' and 'filename'."
+                    )
+                for path_key in ("output_root", "path"):
+                    raw_p = step.params.get(path_key)
+                    if isinstance(raw_p, str) and raw_p.strip():
+                        if "{var." not in raw_p and "{item." not in raw_p:
+                            try:
+                                resolved_p = substitute_data_template(
+                                    raw_p,
+                                    merged_inputs,
+                                    default_portal_url=portal_url or bot.website,
+                                )
+                                _validate_local_path_value(
+                                    resolved_p, f"Step '{step.id}' {path_key}", errors
+                                )
+                            except Exception as exc:
+                                errors.append(f"Step '{step.id}' {path_key} invalid: {exc}")
+                        elif ".." in Path(raw_p).parts:
+                            errors.append(
+                                f"Step '{step.id}' {path_key} must not contain parent traversal ('..'): {raw_p}"
+                            )
+
+            elif step.action == ActionType.FOR_EACH and not step.adapter:
+                if step.loop is None:
+                    errors.append(f"Step '{step.id}' (for_each) requires a 'loop' specification.")
+                else:
+                    if step.loop.pagination.mode == "next_button":
+                        if step.loop.pagination.next_button is None:
+                            errors.append(
+                                f"Step '{step.id}' (for_each) pagination mode 'next_button' requires pagination.next_button."
+                            )
+                        else:
+                            _validate_target(
+                                step.loop.pagination.next_button,
+                                step.id,
+                                "loop.pagination.next_button",
+                                errors,
+                            )
+                    elif step.loop.pagination.mode == "scroll_container":
+                        if step.loop.pagination.scroll_container is not None:
+                            _validate_target(
+                                step.loop.pagination.scroll_container,
+                                step.id,
+                                "loop.pagination.scroll_container",
+                                errors,
+                            )
+                if not step.sub_steps:
+                    errors.append(f"Step '{step.id}' (for_each) requires at least one entry in 'sub_steps'.")
+
+            elif step.action == ActionType.DOWNLOAD:
+                dl_root_param = step.params.get("download_root")
+                if dl_root_param and isinstance(dl_root_param, str):
+                    if "{var." not in dl_root_param and "{item." not in dl_root_param:
+                        try:
+                            resolved_dl = substitute_data_template(
+                                dl_root_param,
+                                merged_inputs,
+                                default_portal_url=portal_url or bot.website,
+                            )
+                            _validate_local_path_value(
+                                resolved_dl, f"Step '{step.id}' download_root", errors
+                            )
+                        except Exception as exc:
+                            errors.append(f"Step '{step.id}' download_root invalid: {exc}")
+
+            if step.action in ACTIONS_REQUIRING_TARGET and not step.adapter:
+                if step.target is None:
+                    errors.append(f"Step '{step.id}' ({step.action.value}) requires a target.")
+                else:
+                    _validate_target(step.target, step.id, "target", errors)
+            elif step.target is not None:
                 _validate_target(step.target, step.id, "target", errors)
-        elif step.target is not None:
-            _validate_target(step.target, step.id, "target", errors)
 
-        if step.expected_result.target is not None:
-            _validate_target(
-                step.expected_result.target, step.id, "expected_result.target", errors
-            )
-
-        if step.action == ActionType.WAIT_FOR_MANUAL_OTP:
-            if step.expected_result.target is None and step.target is None:
-                errors.append(
-                    f"Step '{step.id}' (wait_for_manual_otp) requires an authenticated indicator target."
+            if step.expected_result.target is not None:
+                _validate_target(
+                    step.expected_result.target, step.id, "expected_result.target", errors
                 )
+
+            if step.action == ActionType.WAIT_FOR_MANUAL_OTP:
+                if step.expected_result.target is None and step.target is None:
+                    errors.append(
+                        f"Step '{step.id}' (wait_for_manual_otp) requires an authenticated indicator target."
+                    )
+
+            if step.save_as:
+                known_vars.add(step.save_as)
+
+            if step.sub_steps:
+                # Snapshot outer vars so inner sub_steps can read them and declare loop-local vars
+                outer_vars = set(known_vars)
+                _validate_step_list(step.sub_steps, in_loop=True)
+                known_vars.update(outer_vars)
+
+    _validate_step_list(workflow.steps, in_loop=False)
 
     return ValidationResult(valid=len(errors) == 0, errors=errors, warnings=warnings)

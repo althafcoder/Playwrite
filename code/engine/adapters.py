@@ -22,6 +22,13 @@ from .actions import (
     normalize_text,
     wait_for_loaders_to_clear,
 )
+from .adp_notes import (
+    adp_export_employee_notes,
+    adp_open_employee_notes,
+    adp_search_and_select_employee,
+    adp_select_all_employees_filter,
+    adp_submit_credentials,
+)
 from .download import build_safe_download_path, validate_saved_file
 
 # Proven Phase 1 IQ selector candidates
@@ -556,4 +563,9 @@ ADAPTER_REGISTRY: dict[str, Callable[[object, ActionContext], ActionOutcome]] = 
     "iq_open_upload_files": iq_open_upload_files,
     "iq_download_acord": iq_download_acord,
     "iq_download_attachments": iq_download_acord,
+    "adp_submit_credentials": adp_submit_credentials,
+    "adp_open_employee_notes": adp_open_employee_notes,
+    "adp_select_all_employees_filter": adp_select_all_employees_filter,
+    "adp_search_and_select_employee": adp_search_and_select_employee,
+    "adp_export_employee_notes": adp_export_employee_notes,
 }

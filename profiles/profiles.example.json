@@ -26,6 +26,15 @@
       "username_env": "DEMO_USERNAME",
       "password_env": "DEMO_PASSWORD",
       "allowed_bots": ["demo_portal"]
+    },
+    "adp_employee_notes": {
+      "profile_id": "adp_employee_notes",
+      "description": "ADP Workforce Now account profile for single-employee Employee Notes export (references local env vars only).",
+      "portal_url_env": "ADP_PORTAL_URL",
+      "default_portal_url": "https://workforcenow.adp.com/theme/admin.html#/home",
+      "username_env": "ADP_USERNAME",
+      "password_env": "ADP_PASSWORD",
+      "allowed_bots": ["adp_employee_notes_single"]
     }
   }
 }

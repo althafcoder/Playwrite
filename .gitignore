@@ -41,3 +41,6 @@ runtime/
 *.xlsx
 *.csv
 *.zip
+
+# Local ADP reference screenshots (contain real employee names / masked SSNs)
+instructions/adp_employee_notes_single/reference_images/*.png

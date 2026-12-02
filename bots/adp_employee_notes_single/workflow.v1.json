@@ -1,0 +1,155 @@
+{
+  "schema_version": "1.0",
+  "bot_id": "adp_employee_notes_single",
+  "version": "1.0.0",
+  "status": "ready",
+  "description": "Live-verified single-employee ADP Workforce Now Employee Notes export workflow (32/32 notes verified on live ADP).",
+  "required_inputs": [
+    "employee_search_identifier",
+    "people_filter",
+    "display_results",
+    "output_root"
+  ],
+  "steps": [
+    {
+      "id": "open_adp_portal",
+      "name": "Open ADP Workforce Now",
+      "action": "navigate",
+      "description": "Navigate to the configured ADP Workforce Now URL and wait for login or authenticated main navigation.",
+      "params": {
+        "url": "{profile.portal_url}"
+      },
+      "target": null,
+      "expected_result": {
+        "description": "ADP login form or authenticated main navigation is visible.",
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 120000,
+      "max_retries": 1
+    },
+    {
+      "id": "submit_adp_credentials",
+      "name": "Submit ADP Credentials",
+      "action": "click",
+      "adapter": "adp_submit_credentials",
+      "description": "Enter User ID, tick 'Remember user ID' (if not already checked), click Next, enter password, and sign in (skips automatically when persistent Chrome session is already authenticated).",
+      "params": {
+        "remember_user_id": "true"
+      },
+      "target": {
+        "description": "ADP login submit control",
+        "role": "button",
+        "name_regex": "^\\s*(sign\\s*in|log\\s*in|submit|next|continue)\\s*$"
+      },
+      "expected_result": {
+        "description": "Credentials submitted or authenticated session reused.",
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 60000,
+      "max_retries": 0
+    },
+    {
+      "id": "wait_adp_manual_verification",
+      "name": "Wait for Manual ADP MFA/OTP Verification",
+      "action": "wait_for_manual_otp",
+      "description": "Keep the visible browser open if ADP requests MFA/OTP; skip automatically when persistent session is already authenticated.",
+      "params": {
+        "prompt_message": "If ADP requests MFA/OTP or manual verification, complete it in the open browser window. Execution will continue automatically once the main People navigation appears."
+      },
+      "target": {
+        "description": "ADP main navigation People menu",
+        "text_regex": "^\\s*People\\s*$"
+      },
+      "expected_result": {
+        "description": "Authenticated ADP main navigation with People menu is visible.",
+        "target": {
+          "description": "ADP main navigation People menu",
+          "text_regex": "^\\s*People\\s*$"
+        },
+        "wait_for_loaders": true
+      },
+      "timeout_ms": 300000,
+      "max_retries": 0
+    },
+    {
+      "id": "open_employee_notes",
+      "name": "Open People -> Employee Notes",
+      "action": "click",
+      "adapter": "adp_open_employee_notes",
+      "description": "Open People in main navigation, then Employee Notes under Personal Information, and wait for page readiness.",
+      "params": {},
+      "target": {
+        "description": "Employee Notes menu item under People -> Personal Information",
+        "text_regex": "^\\s*Employee\\s+Notes\\s*$"
+      },
+      "expected_result": {
+        "description": "Employee Notes page and Search for people controls are loaded.",
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 120000,
+      "max_retries": 2
+    },
+    {
+      "id": "select_all_employees_filter",
+      "name": "Select 'all employees' People Filter",
+      "action": "click",
+      "adapter": "adp_select_all_employees_filter",
+      "description": "Open 'Select a filter to search for people' and choose 'all employees' without creating or editing saved filters.",
+      "params": {
+        "people_filter": "{input.people_filter}"
+      },
+      "target": {
+        "description": "Select a filter to search for people control",
+        "text_regex": "Select\\s+a\\s+filter\\s+to\\s+search\\s+for\\s+people"
+      },
+      "expected_result": {
+        "description": "People filter is set to all employees.",
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 60000,
+      "max_retries": 2
+    },
+    {
+      "id": "search_and_select_employee",
+      "name": "Search and Select Target Employee",
+      "action": "click",
+      "adapter": "adp_search_and_select_employee",
+      "description": "Open Search for people, select By Position, enter exact employee_search_identifier in #searchForPeopleByName, wait for AG-Grid results, select the uniquely identified employee, complete Use this filter if required, and verify the selected employee card.",
+      "params": {
+        "employee_search_identifier": "{input.employee_search_identifier}",
+        "display_results": "{input.display_results}"
+      },
+      "target": {
+        "description": "Search for people dialog and By Position search controls",
+        "text_regex": "Search\\s+for\\s+people"
+      },
+      "expected_result": {
+        "description": "Target employee is uniquely selected and employee card is verified.",
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 120000,
+      "max_retries": 0
+    },
+    {
+      "id": "export_employee_notes",
+      "name": "Enumerate and Export All Employee Notes (PDF + TXT)",
+      "action": "verify",
+      "adapter": "adp_export_employee_notes",
+      "description": "Enumerate all MDF note cards across scrolling/pagination, open each note's Details drawer sequentially, extract full verbatim Description, create and verify clipped Details-panel screenshot PDF and editable UTF-8 .txt pairs, checkpoint each note, and click Back.",
+      "params": {
+        "employee_search_identifier": "{input.employee_search_identifier}",
+        "output_root": "{input.output_root}"
+      },
+      "target": {
+        "description": "Employee Notes MDF card list (.mdf-list-header / .small-card--list-card) and Details drawer",
+        "text_regex": "Subject"
+      },
+      "expected_result": {
+        "description": "All notes enumerated and verified PDF/TXT pairs exported with local run manifest.",
+        "wait_for_loaders": false
+      },
+      "timeout_ms": 900000,
+      "max_retries": 0
+    }
+  ]
+}

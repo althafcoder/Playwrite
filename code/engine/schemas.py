@@ -17,6 +17,17 @@ class ActionType(str, Enum):
     WAIT_FOR_MANUAL_OTP = "wait_for_manual_otp"
     DOWNLOAD = "download"
     VERIFY = "verify"
+    # Phase 1 composable generic primitives
+    LOGIN = "login"
+    SELECT_OPTION = "select_option"
+    CHECK = "check"
+    EXTRACT_TEXT = "extract_text"
+    WRITE_FILE = "write_file"
+    SCROLL = "scroll"
+    SWITCH_TAB = "switch_tab"
+    # Phase 2 loops & visual export primitives
+    CAPTURE_PDF = "capture_pdf"
+    FOR_EACH = "for_each"
 
 
 class WorkflowStatus(str, Enum):
@@ -29,6 +40,9 @@ class RunStatus(str, Enum):
     WAITING_FOR_OTP = "waiting_for_otp"
     NEEDS_INPUT = "needs_input"
     COMPLETED = "completed"
+    PARTIAL = "partial"
+    NO_NOTES = "no_notes"
+    NOT_FOUND = "not_found"
     FAILED = "failed"
 
 
@@ -57,7 +71,7 @@ class RowScopeSpec(BaseModel):
 
 
 class TargetSpec(BaseModel):
-    """Locator binding for an element, optionally scoped to a container or verified row."""
+    """Locator binding for an element, optionally scoped to a frame, container, or verified row."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -72,6 +86,10 @@ class TargetSpec(BaseModel):
     label: str | None = None
     container_selector: str | None = None
     row_scope: RowScopeSpec | None = None
+    frame_selector: str | None = None
+    search_all_frames: bool = False
+    pierce_shadow: bool = True
+    visible_only: bool = True
     unresolved: bool = False
     resolution_note: str | None = None
 
@@ -98,6 +116,36 @@ class ExpectedResult(BaseModel):
     file_saved: bool = False
 
 
+class PaginationSpec(BaseModel):
+    """Pagination or container-scrolling strategy for for_each loops."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["none", "next_button", "scroll_container"] = "none"
+    next_button: TargetSpec | None = None
+    scroll_container: TargetSpec | None = None
+    max_pages: int = Field(default=25, ge=1, le=200)
+
+
+class LoopSpec(BaseModel):
+    """Declarative specification for iterating over lists, cards, or table rows with checkpointing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    item_selector: str = Field(..., min_length=1)
+    container_selector: str | None = None
+    frame_selector: str | None = None
+    search_all_frames: bool = False
+    click_selector: str | None = None
+    key_attribute: str | None = None
+    key_selector: str | None = None
+    pagination: PaginationSpec = Field(default_factory=PaginationSpec)
+    max_items: int = Field(default=500, ge=1, le=5000)
+    checkpoint_file: str | None = None
+    on_empty_status: Literal["completed", "no_notes", "not_found"] = "completed"
+    continue_on_item_error: bool = True
+
+
 class WorkflowStep(BaseModel):
     """Single validated workflow step."""
 
@@ -113,6 +161,14 @@ class WorkflowStep(BaseModel):
     max_retries: int = Field(default=0, ge=0, le=3)
     adapter: str | None = None
     description: str = ""
+    skip_if_visible: TargetSpec | None = None
+    only_if_visible: TargetSpec | None = None
+    save_as: str | None = Field(default=None, pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    loop: LoopSpec | None = None
+    sub_steps: list[WorkflowStep] = Field(default_factory=list)
+
+
+WorkflowStep.model_rebuild()
 
 
 class WorkflowDefinition(BaseModel):
@@ -146,6 +202,7 @@ class BatchConfig(BaseModel):
     input_dir: str = r"C:\Users\c1755\Documents\auto_excel"
     prospect_column: str = "Prospect Name"
     download_root: str = r"C:\Users\c1755\Documents\auto_excel\downloads"
+    output_root: str | None = None
     report_dir: str = r"C:\Users\c1755\Documents\auto_excel\reports"
     document_type: str = "Loss Runs"
 
@@ -166,7 +223,10 @@ class BotDefinition(BaseModel):
     batch: BatchConfig | None = None
     timeouts: TimeoutSettings = Field(default_factory=TimeoutSettings)
     headless: bool = False
+    persist_session: bool = False
     is_demo: bool = False
+    loader_selectors: list[str] = Field(default_factory=list)
+    forbidden_action_labels: list[str] = Field(default_factory=list)
 
     @field_validator("allowed_domains")
     @classmethod
@@ -226,6 +286,7 @@ class RunRecord(BaseModel):
     completed_step_ids: list[str] = Field(default_factory=list)
     output_paths: list[str] = Field(default_factory=list)
     artifacts: dict[str, str] = Field(default_factory=dict)
+    variables: dict[str, str] = Field(default_factory=dict)
     step_history: list[StepRecord] = Field(default_factory=list)
     error: str | None = None
     needs_input_message: str | None = None
@@ -253,18 +314,33 @@ class BuilderStepDraft(BaseModel):
         "wait_for_manual_otp",
         "download",
         "verify",
+        "login",
+        "select_option",
+        "check",
+        "extract_text",
+        "write_file",
+        "scroll",
+        "switch_tab",
+        "capture_pdf",
+        "for_each",
     ]
     description: str
     url: str | None = None
     value: str | None = None
     output_root_input: str | None = None
+    params_json: str | None = None
+    save_as: str | None = None
     target_description: str | None = None
     target_selectors: list[str] = Field(default_factory=list)
     target_role: str | None = None
     target_name: str | None = None
     target_text: str | None = None
+    target_search_all_frames: bool = False
+    target_frame_selector: str | None = None
     target_unresolved: bool = False
     target_resolution_note: str | None = None
+    skip_if_visible_text: str | None = None
+    only_if_visible_selector: str | None = None
     expected_description: str
     expected_text: str | None = None
     expected_selectors: list[str] = Field(default_factory=list)
@@ -284,4 +360,5 @@ class WorkflowBuilderOutput(BaseModel):
     required_inputs: list[str] = Field(default_factory=list)
     steps: list[BuilderStepDraft] = Field(default_factory=list)
     unresolved_items: list[str] = Field(default_factory=list)
+    needs_micro_adapter: list[str] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list)
