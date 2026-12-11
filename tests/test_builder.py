@@ -298,3 +298,137 @@ def test_builder_auto_loads_observations_and_converts_generic_complex_actions(tm
     assert saved_wf["steps"][1]["target"]["search_all_frames"] is True
     assert saved_wf["steps"][2]["action"] == "write_file"
     assert saved_wf["steps"][2]["params"]["filename"] == "note.txt"
+
+
+def test_builder_self_repairs_validation_and_params_json_errors(tmp_path: Path) -> None:
+    bots_dir, instr_root = _setup_sample_bot(tmp_path)
+
+    # Attempt 1 produces malformed params_json AND a press_key step missing 'key'
+    bad_first_draft = WorkflowBuilderOutput(
+        outcome="draft_workflow",
+        summary="Broken initial draft.",
+        required_inputs=["download_root"],
+        steps=[
+            BuilderStepDraft(
+                id="search_press",
+                name="Press Enter",
+                action="press_key",
+                description="Trigger search with Enter",
+                params_json="{not valid json",
+                expected_description="Search triggered",
+            )
+        ],
+    )
+
+    # Attempt 2 repairs the error after receiving exact validation feedback
+    repaired_draft = WorkflowBuilderOutput(
+        outcome="draft_workflow",
+        summary="Repaired draft with valid press_key and row_scope.",
+        required_inputs=["download_root"],
+        steps=[
+            BuilderStepDraft(
+                id="search_press",
+                name="Press Enter",
+                action="press_key",
+                description="Trigger search with Enter",
+                params_json=json.dumps({"key": "Enter", "count": 1}),
+                expected_description="Search triggered",
+            ),
+            BuilderStepDraft(
+                id="open_row",
+                name="Open Matched AG-Grid Row",
+                action="click",
+                description="Click action button in verified row",
+                target_description="Row open button",
+                target_selectors=["button.open-btn"],
+                target_row_scope_json=json.dumps(
+                    {
+                        "table_headers_any": ["Employee ID"],
+                        "match_column_headers": ["Employee ID"],
+                        "match_value": "EMP-42",
+                        "match_mode": "exact",
+                        "action_column_headers": ["Actions"],
+                    }
+                ),
+                skip_if_visible_selector="#already-open",
+                only_if_visible_text="EMP-42",
+                max_retries=2,
+                expected_description="Row opened",
+                expected_wait_for_loaders=False,
+            ),
+        ],
+    )
+
+    responses = [bad_first_draft, repaired_draft]
+
+    def handler(_kw: Any) -> Any:
+        return SimpleNamespace(status="completed", output=[], output_parsed=responses.pop(0))
+
+    client = _FakeOpenAIClient(handler)
+    res = build_workflow_draft(
+        "sample_bot",
+        max_attempts=2,
+        bots_dir=bots_dir,
+        instructions_root=instr_root,
+        client=client,
+    )
+
+    assert len(client.responses.calls) == 2
+    # Second call must include the exact validation/parse feedback from attempt 1
+    repair_turn = client.responses.calls[1]["input"][-1]["content"]
+    assert "invalid JSON in params_json" in repair_turn
+    assert "requires a non-empty string 'key'" in repair_turn
+
+    # Screenshot labels must be interleaved right before input_image items
+    initial_content = client.responses.calls[0]["input"][0]["content"]
+    assert any(
+        item.get("type") == "input_text" and "[Screenshot 1/1: step1_login.png]" in item.get("text", "")
+        for item in initial_content
+    )
+
+    assert res.outcome == "draft_workflow"
+    assert res.validation_errors == []
+    assert res.draft_path is not None
+    saved = json.loads(res.draft_path.read_text(encoding="utf-8"))
+    assert saved["steps"][0]["action"] == "press_key"
+    assert saved["steps"][0]["params"]["key"] == "Enter"
+    assert saved["steps"][1]["target"]["row_scope"]["match_value"] == "EMP-42"
+    assert saved["steps"][1]["skip_if_visible"]["selectors"] == ["#already-open"]
+    assert saved["steps"][1]["only_if_visible"]["text"] == "EMP-42"
+    assert saved["steps"][1]["max_retries"] == 2
+    assert saved["steps"][1]["expected_result"]["wait_for_loaders"] is False
+
+
+def test_builder_reports_params_json_error_instead_of_silently_dropping(tmp_path: Path) -> None:
+    bots_dir, instr_root = _setup_sample_bot(tmp_path)
+
+    bad_draft = WorkflowBuilderOutput(
+        outcome="draft_workflow",
+        summary="Draft with malformed row_scope JSON.",
+        required_inputs=["download_root"],
+        steps=[
+            BuilderStepDraft(
+                id="click_item",
+                name="Click Item",
+                action="click",
+                description="Click item",
+                target_description="Button",
+                target_selectors=["#go"],
+                target_row_scope_json="{bad json",
+                expected_description="Done",
+            )
+        ],
+    )
+    client = _FakeOpenAIClient(
+        lambda _kw: SimpleNamespace(status="completed", output=[], output_parsed=bad_draft)
+    )
+
+    res = build_workflow_draft(
+        "sample_bot",
+        max_attempts=1,
+        bots_dir=bots_dir,
+        instructions_root=instr_root,
+        client=client,
+    )
+    assert any("target_row_scope_json" in err for err in res.validation_errors)
+

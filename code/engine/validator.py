@@ -43,10 +43,15 @@ ACTIONS_REQUIRING_TARGET = {
     ActionType.CHECK,
     ActionType.EXTRACT_TEXT,
     ActionType.CAPTURE_PDF,
+    ActionType.HOVER,
+    ActionType.UPLOAD_FILE,
 }
 
 ALLOWED_SCROLL_DIRECTIONS = {"into_view", "top", "bottom", "down", "up"}
 ALLOWED_SWITCH_TAB_MODES = {"latest", "main", "index", "url_contains"}
+ALLOWED_DIALOG_DECISIONS = {"accept", "dismiss"}
+ALLOWED_CLICK_BUTTONS = {"left", "right", "middle"}
+ALLOWED_CLOSE_TAB_SWITCH_MODES = {"latest", "main"}
 
 
 @dataclass
@@ -324,6 +329,93 @@ def validate_workflow(
             elif step.action == ActionType.FILL:
                 if "value" not in step.params:
                     errors.append(f"Step '{step.id}' (fill) requires a 'value' parameter.")
+                if "type_delay_ms" in step.params and not step.adapter:
+                    try:
+                        delay = int(step.params["type_delay_ms"])
+                        if delay < 0 or delay > 1000:
+                            errors.append(
+                                f"Step '{step.id}' (fill) type_delay_ms must be between 0 and 1000."
+                            )
+                    except (TypeError, ValueError):
+                        errors.append(
+                            f"Step '{step.id}' (fill) type_delay_ms must be an integer."
+                        )
+
+            elif step.action == ActionType.CLICK and not step.adapter:
+                if "button" in step.params:
+                    btn = str(step.params["button"]).strip().lower()
+                    if btn not in ALLOWED_CLICK_BUTTONS:
+                        errors.append(
+                            f"Step '{step.id}' (click) has invalid button '{btn}'. "
+                            f"Allowed: {', '.join(sorted(ALLOWED_CLICK_BUTTONS))}."
+                        )
+
+            elif step.action == ActionType.PRESS_KEY and not step.adapter:
+                key_val = step.params.get("key")
+                if not isinstance(key_val, str) or not key_val.strip():
+                    errors.append(f"Step '{step.id}' (press_key) requires a non-empty string 'key' parameter.")
+                if "count" in step.params:
+                    try:
+                        cnt = int(step.params["count"])
+                        if cnt < 1 or cnt > 50:
+                            errors.append(
+                                f"Step '{step.id}' (press_key) count must be between 1 and 50."
+                            )
+                    except (TypeError, ValueError):
+                        errors.append(f"Step '{step.id}' (press_key) count must be an integer.")
+
+            elif step.action == ActionType.HANDLE_DIALOG and not step.adapter:
+                decision = str(step.params.get("decision", "accept")).strip().lower()
+                if decision not in ALLOWED_DIALOG_DECISIONS:
+                    errors.append(
+                        f"Step '{step.id}' (handle_dialog) has invalid decision '{decision}'. "
+                        f"Allowed: {', '.join(sorted(ALLOWED_DIALOG_DECISIONS))}."
+                    )
+
+            elif step.action == ActionType.CLOSE_TAB and not step.adapter:
+                switch_to = str(step.params.get("switch_to", "latest")).strip().lower()
+                if switch_to not in ALLOWED_CLOSE_TAB_SWITCH_MODES:
+                    errors.append(
+                        f"Step '{step.id}' (close_tab) has invalid switch_to '{switch_to}'. "
+                        f"Allowed: {', '.join(sorted(ALLOWED_CLOSE_TAB_SWITCH_MODES))}."
+                    )
+
+            elif step.action == ActionType.UPLOAD_FILE and not step.adapter:
+                if not bot.allow_file_upload:
+                    errors.append(
+                        f"Step '{step.id}' (upload_file) is blocked because bot.allow_file_upload is false. "
+                        "Enable allow_file_upload=true in bot.json only for workflows authorized to upload files."
+                    )
+                raw_single = step.params.get("file_path")
+                raw_multi = step.params.get("file_paths")
+                upload_candidates: list[str] = []
+                if isinstance(raw_single, str) and raw_single.strip():
+                    upload_candidates.append(raw_single)
+                if isinstance(raw_multi, list):
+                    for item in raw_multi:
+                        if isinstance(item, str) and item.strip():
+                            upload_candidates.append(item)
+                if not upload_candidates:
+                    errors.append(
+                        f"Step '{step.id}' (upload_file) requires 'file_path' (string) or 'file_paths' (non-empty list)."
+                    )
+                for raw_p in upload_candidates:
+                    if "{var." not in raw_p and "{item." not in raw_p:
+                        try:
+                            resolved_p = substitute_data_template(
+                                raw_p,
+                                merged_inputs,
+                                default_portal_url=portal_url or bot.website,
+                            )
+                            _validate_local_path_value(
+                                resolved_p, f"Step '{step.id}' upload file path", errors
+                            )
+                        except Exception as exc:
+                            errors.append(f"Step '{step.id}' upload file path invalid: {exc}")
+                    elif ".." in Path(raw_p).parts:
+                        errors.append(
+                            f"Step '{step.id}' upload file path must not contain parent traversal ('..'): {raw_p}"
+                        )
 
             elif step.action == ActionType.SELECT_OPTION and not step.adapter:
                 if not any(k in step.params for k in ("value", "label", "index")):

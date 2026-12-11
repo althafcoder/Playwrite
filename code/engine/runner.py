@@ -47,6 +47,7 @@ NON_RETRYABLE_ACTIONS = {
     ActionType.WAIT_FOR_MANUAL_OTP,
     ActionType.DOWNLOAD,
     ActionType.FOR_EACH,
+    ActionType.UPLOAD_FILE,
 }
 NON_RETRYABLE_ADAPTERS = {
     "iq_submit_credentials",
@@ -612,6 +613,7 @@ def _execute_graph_with_live_browser(
             existing_output_paths=list(existing_output_paths or []),
             extra_loader_selectors=list(bot.loader_selectors),
             forbidden_action_labels=list(bot.forbidden_action_labels),
+            allow_file_upload=bot.allow_file_upload,
             run_id=run_id,
             run_dir=run_dir,
         )

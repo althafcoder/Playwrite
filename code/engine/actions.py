@@ -77,6 +77,7 @@ class ActionContext:
     item_context: dict[str, Any] = field(default_factory=dict)
     extra_loader_selectors: list[str] = field(default_factory=list)
     forbidden_action_labels: list[str] = field(default_factory=list)
+    allow_file_upload: bool = False
     run_id: str | None = None
     run_dir: Path | None = None
 
@@ -288,16 +289,64 @@ def find_first_visible(
         ) from exc
 
 
-def find_column_index(table: Locator, header_patterns: list[str]) -> int | None:
-    """Return the 0-based index of a table column matching any header pattern."""
-    headers = table.locator("thead th")
-    count = headers.count()
+def _parse_bool_param(params: dict[str, Any], key: str, default: bool = False) -> bool:
+    if key not in params or params[key] is None:
+        return default
+    val = params[key]
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in {"true", "1", "yes"}
+
+
+def _find_column_meta(
+    table: Locator,
+    header_patterns: list[str],
+    header_selector: str | None = None,
+) -> tuple[int, str | None, str | None] | None:
+    """Return (0-based index, col-id, aria-colindex) for the first matching table/grid column header."""
+    selectors_to_try = [header_selector] if header_selector else ["thead th", "[role='columnheader']"]
     norm_patterns = [normalize_text(p) for p in header_patterns]
-    for idx in range(count):
-        text = normalize_text(headers.nth(idx).inner_text())
-        for pattern in norm_patterns:
-            if pattern in text:
-                return idx
+    for sel in selectors_to_try:
+        headers = table.locator(sel)
+        count = headers.count()
+        if count == 0:
+            continue
+        for idx in range(count):
+            hdr = headers.nth(idx)
+            text = normalize_text(hdr.inner_text())
+            for pattern in norm_patterns:
+                if pattern in text:
+                    col_id = hdr.get_attribute("col-id")
+                    aria_colindex = hdr.get_attribute("aria-colindex")
+                    return (idx, col_id, aria_colindex)
+    return None
+
+
+def find_column_index(table: Locator, header_patterns: list[str]) -> int | None:
+    """Return the 0-based index of a table or ARIA/AG-Grid column matching any header pattern."""
+    meta = _find_column_meta(table, header_patterns)
+    return meta[0] if meta is not None else None
+
+
+def _resolve_cell_for_column(
+    row: Locator,
+    cells: Locator,
+    col_meta: tuple[int, str | None, str | None],
+) -> Locator | None:
+    """Resolve the cell in row matching (index, col-id, aria-colindex), handling AG-Grid col-id."""
+    col_idx, col_id, aria_colindex = col_meta
+    if col_id:
+        escaped_id = col_id.replace('"', '\\"')
+        by_col_id = row.locator(f'[col-id="{escaped_id}"]')
+        if by_col_id.count() > 0:
+            return by_col_id.first
+    if aria_colindex:
+        escaped_idx = aria_colindex.replace('"', '\\"')
+        by_aria = row.locator(f'[aria-colindex="{escaped_idx}"]')
+        if by_aria.count() > 0:
+            return by_aria.first
+    if cells.count() > col_idx:
+        return cells.nth(col_idx)
     return None
 
 
@@ -307,7 +356,7 @@ def _resolve_row_scope(
     ctx: ActionContext,
     timeout_ms: int,
 ) -> Locator:
-    """Find a unique verified table row (and optional action cell) matching RowScopeSpec."""
+    """Find a unique verified HTML table or ARIA/AG-Grid row (and optional action cell)."""
     tables = page_or_frame.locator(spec.table_selector)
     table_count = tables.count()
     target_table: Locator | None = None
@@ -318,32 +367,52 @@ def _resolve_row_scope(
             candidate = tables.nth(idx)
             if not candidate.is_visible():
                 continue
-            thead = candidate.locator("thead")
-            header_text = normalize_text(thead.inner_text()) if thead.count() > 0 else ""
+            header_text_parts: list[str] = []
+            if spec.header_selector:
+                header_text_parts = candidate.locator(spec.header_selector).all_inner_texts()
+            else:
+                thead = candidate.locator("thead")
+                if thead.count() > 0:
+                    header_text_parts.append(thead.inner_text())
+                aria_hdrs = candidate.locator("[role='columnheader']")
+                if aria_hdrs.count() > 0:
+                    header_text_parts.extend(aria_hdrs.all_inner_texts())
+            header_text = normalize_text(" ".join(header_text_parts))
             if any(h in header_text for h in wanted_headers):
                 target_table = candidate
                 break
 
     if target_table is None:
-        target_table = tables.first
+        visible_tbl = first_visible_in(tables, max_check=10)
+        target_table = visible_tbl if visible_tbl is not None else tables.first
         target_table.wait_for(state="visible", timeout=timeout_ms)
+
+    # Detect HTML <table> vs ARIA / AG-Grid container
+    try:
+        tbl_tag = str(target_table.evaluate("el => (el.tagName || '').toLowerCase()"))
+    except Exception:
+        tbl_tag = "table"
+    is_html_table = tbl_tag == "table" and target_table.locator("tbody tr").count() > 0
+
+    row_sel = spec.row_selector or ("tbody tr" if is_html_table else "[role='row']")
+    cell_sel = spec.cell_selector or ("td" if is_html_table else "[role='gridcell'], [role='cell']")
 
     match_value = ctx.resolve_text(spec.match_value)
     match_norm = normalize_text(match_value)
 
-    match_col_idx = (
-        find_column_index(target_table, spec.match_column_headers)
+    match_col_meta = (
+        _find_column_meta(target_table, spec.match_column_headers, spec.header_selector)
         if spec.match_column_headers
         else None
     )
-    exclude_col_idx = (
-        find_column_index(target_table, spec.exclude_column_headers)
+    exclude_col_meta = (
+        _find_column_meta(target_table, spec.exclude_column_headers, spec.header_selector)
         if spec.exclude_column_headers
         else None
     )
     exclude_norms = [normalize_text(v) for v in spec.exclude_values]
 
-    rows = target_table.locator("tbody tr")
+    rows = target_table.locator(row_sel)
     row_count = rows.count()
     matched_rows: list[tuple[int, Locator, str]] = []
 
@@ -351,20 +420,27 @@ def _resolve_row_scope(
         row = rows.nth(idx)
         if not row.is_visible():
             continue
-        cells = row.locator("td")
+        # Skip ARIA header rows that contain columnheader elements
+        if not is_html_table and row.locator("[role='columnheader']").count() > 0:
+            continue
+        cells = row.locator(cell_sel)
         if cells.count() == 0:
             continue
 
-        if exclude_col_idx is not None and cells.count() > exclude_col_idx and exclude_norms:
-            excl_text = normalize_text(cells.nth(exclude_col_idx).inner_text())
-            if any(ev in excl_text for ev in exclude_norms):
-                continue
+        if exclude_col_meta is not None and exclude_norms:
+            excl_cell = _resolve_cell_for_column(row, cells, exclude_col_meta)
+            if excl_cell is not None:
+                excl_text = normalize_text(excl_cell.inner_text())
+                if any(ev in excl_text for ev in exclude_norms):
+                    continue
 
         is_match = False
-        if match_col_idx is not None and cells.count() > match_col_idx:
-            cell_norm = normalize_text(cells.nth(match_col_idx).inner_text())
-            is_match = (cell_norm == match_norm) if spec.match_mode == "exact" else (match_norm in cell_norm)
-        elif spec.fallback_any_cell or match_col_idx is None:
+        if match_col_meta is not None:
+            match_cell = _resolve_cell_for_column(row, cells, match_col_meta)
+            if match_cell is not None:
+                cell_norm = normalize_text(match_cell.inner_text())
+                is_match = (cell_norm == match_norm) if spec.match_mode == "exact" else (match_norm in cell_norm)
+        elif spec.fallback_any_cell or match_col_meta is None:
             for c_idx in range(cells.count()):
                 cell_norm = normalize_text(cells.nth(c_idx).inner_text())
                 if (cell_norm == match_norm) if spec.match_mode == "exact" else (match_norm in cell_norm):
@@ -389,11 +465,12 @@ def _resolve_row_scope(
 
     _, matched_row, _ = matched_rows[0]
     if spec.action_column_headers:
-        action_col_idx = find_column_index(target_table, spec.action_column_headers)
-        if action_col_idx is not None:
-            cells = matched_row.locator("td")
-            if cells.count() > action_col_idx:
-                return cells.nth(action_col_idx)
+        action_col_meta = _find_column_meta(target_table, spec.action_column_headers, spec.header_selector)
+        if action_col_meta is not None:
+            cells = matched_row.locator(cell_sel)
+            action_cell = _resolve_cell_for_column(matched_row, cells, action_col_meta)
+            if action_cell is not None:
+                return action_cell
     return matched_row
 
 
@@ -609,23 +686,244 @@ def _action_fill(step: WorkflowStep, ctx: ActionContext) -> ActionOutcome:
     assert step.target is not None
     raw_value = str(step.params["value"])
     value = ctx.resolve_text(raw_value)
+    clear_first = _parse_bool_param(step.params, "clear_first", False)
+    type_delay_ms = int(step.params.get("type_delay_ms", 0) or 0)
+    press_enter = _parse_bool_param(step.params, "press_enter", False)
+    press_key_after = step.params.get("press_key_after")
+
     loc = resolve_locator(ctx.page, step.target, ctx, timeout_ms=step.timeout_ms)
     tag = str(loc.evaluate("el => (el.tagName || '').toLowerCase()"))
     if tag not in {"input", "textarea"} and not loc.evaluate("el => !!el.isContentEditable"):
         inner = first_visible_in(loc.locator("input:not([type='hidden']), textarea"), max_check=5)
         if inner is not None:
             loc = inner
+
     loc.click(timeout=step.timeout_ms)
-    loc.fill(value, timeout=step.timeout_ms)
+    if clear_first:
+        try:
+            loc.press("Control+A", timeout=step.timeout_ms)
+            loc.press("Backspace", timeout=step.timeout_ms)
+        except Exception:
+            pass
+        try:
+            loc.fill("", timeout=step.timeout_ms)
+        except Exception:
+            pass
+
+    if type_delay_ms > 0:
+        if not clear_first:
+            try:
+                loc.fill("", timeout=step.timeout_ms)
+            except Exception:
+                pass
+        loc.press_sequentially(value, delay=type_delay_ms, timeout=step.timeout_ms)
+    else:
+        loc.fill(value, timeout=step.timeout_ms)
+
+    if isinstance(press_key_after, str) and press_key_after.strip():
+        loc.press(ctx.resolve_text(press_key_after.strip()), timeout=step.timeout_ms)
+    elif press_enter:
+        loc.press("Enter", timeout=step.timeout_ms)
+
     return ActionOutcome(message=f"Filled '{step.target.description}'")
 
 
 def _action_click(step: WorkflowStep, ctx: ActionContext) -> ActionOutcome:
     assert step.target is not None
+    double_click = _parse_bool_param(step.params, "double_click", False)
+    force = _parse_bool_param(step.params, "force", False)
+    scroll_into_view = _parse_bool_param(step.params, "scroll_into_view", False)
+    button = str(step.params.get("button", "left")).strip().lower()
+
+    loc = resolve_locator(ctx.page, step.target, ctx, timeout_ms=step.timeout_ms)
+    assert_not_forbidden(loc, ctx.forbidden_action_labels, context_desc=step.target.description)
+    if scroll_into_view:
+        loc.scroll_into_view_if_needed(timeout=step.timeout_ms)
+    if double_click:
+        loc.dblclick(timeout=step.timeout_ms, force=force, button=button)  # type: ignore[arg-type]
+        return ActionOutcome(message=f"Double-clicked '{step.target.description}'")
+    loc.click(timeout=step.timeout_ms, force=force, button=button)  # type: ignore[arg-type]
+    return ActionOutcome(message=f"Clicked '{step.target.description}'")
+
+
+def _action_press_key(step: WorkflowStep, ctx: ActionContext) -> ActionOutcome:
+    """Press a keyboard key or shortcut (e.g. Enter, Escape, Tab, ArrowDown, Control+A)."""
+    key = ctx.resolve_text(str(step.params["key"])).strip()
+    count = int(step.params.get("count", 1) or 1)
+    delay_ms = int(step.params.get("delay_ms", 0) or 0)
+
+    if step.target is not None:
+        loc = resolve_locator(ctx.page, step.target, ctx, timeout_ms=step.timeout_ms)
+        for i in range(count):
+            loc.press(key, timeout=step.timeout_ms)
+            if delay_ms > 0 and i + 1 < count:
+                ctx.page.wait_for_timeout(delay_ms)
+        return ActionOutcome(message=f"Pressed '{key}' (x{count}) on '{step.target.description}'")
+
+    for i in range(count):
+        ctx.page.keyboard.press(key)
+        if delay_ms > 0 and i + 1 < count:
+            ctx.page.wait_for_timeout(delay_ms)
+    return ActionOutcome(message=f"Pressed '{key}' (x{count}) on active page")
+
+
+def _action_hover(step: WorkflowStep, ctx: ActionContext) -> ActionOutcome:
+    """Hover over an element to reveal menus, tooltips, or hidden row actions."""
+    assert step.target is not None
+    force = _parse_bool_param(step.params, "force", False)
+    wait_after_ms = int(step.params.get("wait_after_ms", 0) or 0)
+
+    loc = resolve_locator(ctx.page, step.target, ctx, timeout_ms=step.timeout_ms)
+    try:
+        loc.scroll_into_view_if_needed(timeout=step.timeout_ms)
+    except Exception:
+        pass
+    loc.hover(timeout=step.timeout_ms, force=force)
+    if wait_after_ms > 0:
+        ctx.page.wait_for_timeout(wait_after_ms)
+    return ActionOutcome(message=f"Hovered over '{step.target.description}'")
+
+
+def _action_handle_dialog(step: WorkflowStep, ctx: ActionContext) -> ActionOutcome:
+    """Accept or dismiss a browser alert/confirm/prompt dialog.
+
+    - With target: arms a one-shot dialog listener, clicks target (avoiding sync Playwright deadlock),
+      and verifies the dialog was handled (unless must_appear=false).
+    - Without target: pre-arms a one-shot dialog listener for the next step.
+    """
+    decision = str(step.params.get("decision", "accept")).strip().lower()
+    raw_prompt = step.params.get("prompt_text")
+    prompt_text = ctx.resolve_text(str(raw_prompt)) if raw_prompt is not None else None
+    must_appear = _parse_bool_param(step.params, "must_appear", True)
+
+    captured: dict[str, Any] = {"seen": False, "message": "", "type": ""}
+
+    def _on_dialog(dialog: Any) -> None:
+        captured["seen"] = True
+        captured["message"] = dialog.message or ""
+        captured["type"] = dialog.type or ""
+        if decision == "accept":
+            if prompt_text is not None and dialog.type == "prompt":
+                dialog.accept(prompt_text)
+            else:
+                dialog.accept()
+        else:
+            dialog.dismiss()
+        if step.save_as:
+            ctx.variables[step.save_as] = captured["message"]
+        ctx.runtime_cache["last_dialog_message"] = captured["message"]
+
+    ctx.page.once("dialog", _on_dialog)
+
+    if step.target is None:
+        return ActionOutcome(message=f"Armed one-shot dialog handler (decision={decision}).")
+
     loc = resolve_locator(ctx.page, step.target, ctx, timeout_ms=step.timeout_ms)
     assert_not_forbidden(loc, ctx.forbidden_action_labels, context_desc=step.target.description)
     loc.click(timeout=step.timeout_ms)
-    return ActionOutcome(message=f"Clicked '{step.target.description}'")
+
+    if not captured["seen"]:
+        wait_limit_ms = step.timeout_ms if must_appear else int(step.params.get("wait_ms", 300) or 300)
+        deadline = time.monotonic() + (wait_limit_ms / 1000.0)
+        while not captured["seen"] and time.monotonic() < deadline:
+            ctx.page.wait_for_timeout(50)
+
+    if not captured["seen"]:
+        try:
+            ctx.page.remove_listener("dialog", _on_dialog)
+        except Exception:
+            pass
+        if must_appear:
+            raise ActionExecutionError(
+                f"Expected a browser dialog after clicking '{step.target.description}', but none appeared."
+            )
+        return ActionOutcome(
+            message=f"No dialog appeared after clicking '{step.target.description}' (must_appear=false).",
+            skipped=True,
+        )
+
+    return ActionOutcome(
+        message=f"Handled {captured['type'] or 'browser'} dialog ({decision}): {captured['message']!r}",
+        extracted_value=captured["message"],
+    )
+
+
+def _action_go_back(step: WorkflowStep, ctx: ActionContext) -> ActionOutcome:
+    """Navigate back one entry in browser history with domain and loader checks."""
+    ctx.page.go_back(wait_until="domcontentloaded", timeout=step.timeout_ms)
+    wait_for_loaders_to_clear(ctx.page, step.timeout_ms, ctx.extra_loader_selectors)
+    if ctx.page.url and ctx.page.url != "about:blank":
+        ctx.browser_manager.assert_url_allowed(ctx.page.url)
+    return ActionOutcome(message=f"Navigated back to {ctx.page.url}")
+
+
+def _action_close_tab(step: WorkflowStep, ctx: ActionContext) -> ActionOutcome:
+    """Close the current browser tab and switch focus to another open tab in the context."""
+    switch_to = str(step.params.get("switch_to", "latest")).strip().lower()
+    open_pages = [p for p in ctx.page.context.pages if not p.is_closed()]
+    remaining = [p for p in open_pages if p != ctx.page]
+    if not remaining:
+        raise ActionExecutionError(
+            "Cannot close the last remaining open browser tab."
+        )
+
+    closed_url = ctx.page.url
+    ctx.page.close()
+    next_page = remaining[0] if switch_to == "main" else remaining[-1]
+    if next_page.url and next_page.url != "about:blank":
+        ctx.browser_manager.assert_url_allowed(next_page.url)
+    next_page.bring_to_front()
+    ctx.page = next_page
+    return ActionOutcome(message=f"Closed tab ({closed_url}) and switched to {next_page.url}")
+
+
+def _action_upload_file(step: WorkflowStep, ctx: ActionContext) -> ActionOutcome:
+    """Upload one or more local files (requires bot.allow_file_upload=true)."""
+    if not ctx.allow_file_upload:
+        raise ActionExecutionError(
+            f"Step '{step.id}' (upload_file) blocked: bot.allow_file_upload is false."
+        )
+    assert step.target is not None
+
+    raw_paths: list[str] = []
+    if isinstance(step.params.get("file_path"), str) and step.params["file_path"].strip():
+        raw_paths.append(step.params["file_path"])
+    if isinstance(step.params.get("file_paths"), list):
+        for item in step.params["file_paths"]:
+            if isinstance(item, str) and item.strip():
+                raw_paths.append(item)
+
+    if not raw_paths:
+        raise ActionExecutionError(f"Step '{step.id}' (upload_file) has no file_path or file_paths.")
+
+    resolved_files: list[str] = []
+    for raw in raw_paths:
+        resolved_str = ctx.resolve_text(raw).strip()
+        if ".." in Path(resolved_str).parts:
+            raise ActionExecutionError(f"Unsafe upload path containing '..': {resolved_str}")
+        file_obj = Path(resolved_str).expanduser().resolve()
+        if not file_obj.exists() or not file_obj.is_file():
+            raise ActionExecutionError(f"Upload file not found: {file_obj}")
+        resolved_files.append(str(file_obj))
+
+    loc = resolve_locator(ctx.page, step.target, ctx, timeout_ms=step.timeout_ms)
+    assert_not_forbidden(loc, ctx.forbidden_action_labels, context_desc=step.target.description)
+
+    tag = str(loc.evaluate("el => (el.tagName || '').toLowerCase()"))
+    input_type = str(loc.evaluate("el => (el.getAttribute && (el.getAttribute('type') || '')).toLowerCase()"))
+    files_arg: str | list[str] = resolved_files[0] if len(resolved_files) == 1 else resolved_files
+
+    if tag == "input" and input_type == "file":
+        loc.set_input_files(files_arg, timeout=step.timeout_ms)
+    else:
+        with ctx.page.expect_file_chooser(timeout=step.timeout_ms) as fc_info:
+            loc.click(timeout=step.timeout_ms)
+        fc_info.value.set_files(files_arg)
+
+    return ActionOutcome(
+        message=f"Uploaded {len(resolved_files)} file(s) via '{step.target.description}'",
+        artifacts={"uploaded_files": "; ".join(resolved_files)},
+    )
 
 
 def _action_wait_for(step: WorkflowStep, ctx: ActionContext) -> ActionOutcome:
@@ -1505,4 +1803,10 @@ ACTION_REGISTRY: dict[ActionType, Callable[[WorkflowStep, ActionContext], Action
     ActionType.SWITCH_TAB: _action_switch_tab,
     ActionType.CAPTURE_PDF: _action_capture_pdf,
     ActionType.FOR_EACH: _action_for_each,
+    ActionType.PRESS_KEY: _action_press_key,
+    ActionType.HOVER: _action_hover,
+    ActionType.HANDLE_DIALOG: _action_handle_dialog,
+    ActionType.GO_BACK: _action_go_back,
+    ActionType.CLOSE_TAB: _action_close_tab,
+    ActionType.UPLOAD_FILE: _action_upload_file,
 }

@@ -63,6 +63,9 @@ _INSPECT_FRAME_JS = """(maxElements) => {
     const elements = [];
     const shadowHosts = [];
     const tables = [];
+    const dialogsAndDrawers = [];
+    const listAndCardContainers = [];
+    const readableFields = [];
     const loaders = new Set();
 
     function collectFromRoot(root, inShadow, shadowHostTag) {
@@ -96,19 +99,80 @@ _INSPECT_FRAME_JS = """(maxElements) => {
             });
         }
 
-        // Tables & AG-Grid containers
-        for (const tbl of root.querySelectorAll('table, [role="grid"], wfn-grid')) {
+        // Tables & ARIA / AG-Grid containers (including col-id metadata for row_scope)
+        for (const tbl of root.querySelectorAll('table, [role="grid"], [role="table"], wfn-grid')) {
             if (!isVisible(tbl)) continue;
-            const headers = Array.from(tbl.querySelectorAll('thead th, [role="columnheader"]'))
+            const headerEls = Array.from(tbl.querySelectorAll('thead th, [role="columnheader"]')).slice(0, 25);
+            const headers = headerEls
                 .map(h => (h.innerText || h.textContent || '').replace(/\\s+/g, ' ').trim())
-                .filter(Boolean)
-                .slice(0, 20);
+                .filter(Boolean);
+            const columns = headerEls.map(h => ({
+                text: (h.innerText || h.textContent || '').replace(/\\s+/g, ' ').trim(),
+                col_id: h.getAttribute('col-id') || null,
+                aria_colindex: h.getAttribute('aria-colindex') || null,
+            })).filter(c => c.text || c.col_id);
             const rowCount = tbl.querySelectorAll('tbody tr, [role="row"]').length;
             tables.push({
                 tag: (tbl.tagName || '').toLowerCase(),
+                role: tbl.getAttribute('role') || null,
                 suggested_selector: buildSelector(tbl),
                 headers,
+                columns,
                 row_count: rowCount,
+                in_shadow_dom: inShadow,
+            });
+        }
+
+        // Dialogs, modals, and slide-over drawers (useful for capture_pdf & container_selector)
+        const DIALOG_SEL = '[role="dialog"], [role="alertdialog"], .modal, [class*="drawer" i], [class*="slide-over" i], [class*="panel" i]';
+        for (const dlg of root.querySelectorAll(DIALOG_SEL)) {
+            if (dialogsAndDrawers.length >= 15) break;
+            if (!isVisible(dlg)) continue;
+            const headingEl = dlg.querySelector('h1, h2, h3, h4, [role="heading"]');
+            const heading = headingEl
+                ? (headingEl.innerText || headingEl.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80)
+                : null;
+            dialogsAndDrawers.push({
+                tag: (dlg.tagName || '').toLowerCase(),
+                role: dlg.getAttribute('role') || null,
+                heading,
+                suggested_selector: buildSelector(dlg),
+                in_shadow_dom: inShadow,
+            });
+        }
+
+        // Repeated card / list containers (useful for for_each loop.item_selector)
+        const ITEM_CAND_SEL = '[role="listitem"], [class*="card" i], [class*="list-item" i], [class*="note-row" i], li';
+        const groupedItems = new Map();
+        for (const item of root.querySelectorAll(ITEM_CAND_SEL)) {
+            if (!isVisible(item)) continue;
+            const sel = buildSelector(item);
+            if (!sel || sel === 'li' || sel === 'div') continue;
+            const parentSel = item.parentElement ? buildSelector(item.parentElement) : null;
+            const key = `${parentSel || ''}||${sel}`;
+            const cur = groupedItems.get(key) || { container_selector: parentSel, item_selector: sel, count: 0, in_shadow_dom: inShadow };
+            cur.count += 1;
+            groupedItems.set(key, cur);
+        }
+        for (const entry of groupedItems.values()) {
+            if (listAndCardContainers.length >= 15) break;
+            if (entry.count >= 2) {
+                listAndCardContainers.push(entry);
+            }
+        }
+
+        // Structural headings & labeled readable containers (never read input/textarea .value)
+        for (const hdr of root.querySelectorAll('h1, h2, h3, [role="heading"], [contenteditable="true"]')) {
+            if (readableFields.length >= 30) break;
+            if (!isVisible(hdr)) continue;
+            const tag = (hdr.tagName || '').toLowerCase();
+            const isEditable = hdr.getAttribute('contenteditable') === 'true';
+            readableFields.push({
+                tag,
+                role: hdr.getAttribute('role') || null,
+                aria_label: hdr.getAttribute('aria-label') || null,
+                text: isEditable ? null : (hdr.innerText || hdr.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+                suggested_selector: buildSelector(hdr),
                 in_shadow_dom: inShadow,
             });
         }
@@ -137,6 +201,9 @@ _INSPECT_FRAME_JS = """(maxElements) => {
     return {
         interactive_elements: elements,
         tables,
+        dialogs_and_drawers: dialogsAndDrawers,
+        list_and_card_containers: listAndCardContainers,
+        readable_fields: readableFields,
         shadow_hosts: shadowHosts.slice(0, 40),
         detected_loaders: Array.from(loaders).slice(0, 20),
     };
@@ -162,6 +229,9 @@ def _inspect_single_frame(frame: Frame, *, is_main: bool, max_elements: int) -> 
         data = {
             "interactive_elements": [],
             "tables": [],
+            "dialogs_and_drawers": [],
+            "list_and_card_containers": [],
+            "readable_fields": [],
             "shadow_hosts": [],
             "detected_loaders": [],
             "inspection_error": str(exc),
@@ -179,7 +249,7 @@ def capture_page_observation(
     *,
     screen_name: str,
     screenshot_path: Path | None = None,
-    max_elements_per_frame: int = 120,
+    max_elements_per_frame: int = 200,
 ) -> dict[str, Any]:
     """Capture a non-secret structural DOM, frame, Shadow DOM, and table snapshot of the active page."""
     frames_data: list[dict[str, Any]] = []

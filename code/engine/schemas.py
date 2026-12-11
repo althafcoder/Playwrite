@@ -28,6 +28,13 @@ class ActionType(str, Enum):
     # Phase 2 loops & visual export primitives
     CAPTURE_PDF = "capture_pdf"
     FOR_EACH = "for_each"
+    # Phase 3 universal Playwright UI primitives
+    PRESS_KEY = "press_key"
+    HOVER = "hover"
+    HANDLE_DIALOG = "handle_dialog"
+    GO_BACK = "go_back"
+    CLOSE_TAB = "close_tab"
+    UPLOAD_FILE = "upload_file"
 
 
 class WorkflowStatus(str, Enum):
@@ -55,11 +62,14 @@ class StepOutcomeStatus(str, Enum):
 
 
 class RowScopeSpec(BaseModel):
-    """Verified row/container scoping rule for table-based portals."""
+    """Verified row/container scoping rule for HTML tables and ARIA/AG-Grid portals."""
 
     model_config = ConfigDict(extra="forbid")
 
-    table_selector: str = "table"
+    table_selector: str = "table, [role='grid'], [role='table']"
+    header_selector: str | None = None
+    row_selector: str | None = None
+    cell_selector: str | None = None
     table_headers_any: list[str] = Field(default_factory=list)
     match_column_headers: list[str] = Field(default_factory=list)
     match_value: str
@@ -227,6 +237,7 @@ class BotDefinition(BaseModel):
     is_demo: bool = False
     loader_selectors: list[str] = Field(default_factory=list)
     forbidden_action_labels: list[str] = Field(default_factory=list)
+    allow_file_upload: bool = False
 
     @field_validator("allowed_domains")
     @classmethod
@@ -323,6 +334,12 @@ class BuilderStepDraft(BaseModel):
         "switch_tab",
         "capture_pdf",
         "for_each",
+        "press_key",
+        "hover",
+        "handle_dialog",
+        "go_back",
+        "close_tab",
+        "upload_file",
     ]
     description: str
     url: str | None = None
@@ -334,19 +351,31 @@ class BuilderStepDraft(BaseModel):
     target_selectors: list[str] = Field(default_factory=list)
     target_role: str | None = None
     target_name: str | None = None
+    target_name_regex: str | None = None
     target_text: str | None = None
+    target_text_regex: str | None = None
+    target_placeholder: str | None = None
+    target_label: str | None = None
+    target_container_selector: str | None = None
+    target_row_scope_json: str | None = None
     target_search_all_frames: bool = False
     target_frame_selector: str | None = None
+    target_pierce_shadow: bool = True
     target_unresolved: bool = False
     target_resolution_note: str | None = None
     skip_if_visible_text: str | None = None
+    skip_if_visible_selector: str | None = None
     only_if_visible_selector: str | None = None
+    only_if_visible_text: str | None = None
     expected_description: str
     expected_text: str | None = None
+    expected_text_regex: str | None = None
     expected_selectors: list[str] = Field(default_factory=list)
     expected_url_contains: str | None = None
+    expected_wait_for_loaders: bool = True
     expected_file_saved: bool = False
     timeout_ms: int = 60_000
+    max_retries: int = 0
     adapter: str | None = None
 
 
